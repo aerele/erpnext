@@ -75,6 +75,53 @@ class TestGeneralLedger(ERPNextTestSuite):
 		self.assertTrue(data)
 		self.assertTrue(any("remarks" in row for row in data))
 
+	def test_opening_balance_with_only_a_dimension_filter(self):
+		from erpnext.accounts.doctype.journal_entry.test_journal_entry import make_journal_entry
+
+		# balance sheet account, so the opening does not depend on the fiscal year of the first entry
+		account = "_Test Cash - _TC"
+		values = {
+			"cost_center": frappe.get_doc(
+				doctype="Cost Center",
+				cost_center_name="GL Opening Balance",
+				parent_cost_center="_Test Company - _TC",
+				company=self.company,
+			)
+			.insert()
+			.name,
+			"project": frappe.get_doc(
+				doctype="Project", project_name="GL Opening Balance", company=self.company
+			)
+			.insert()
+			.name,
+			"department": frappe.get_doc(
+				doctype="Department", department_name="GL Opening Balance", company=self.company
+			)
+			.insert()
+			.name,
+		}
+
+		# only the cash row carries the values, so the filtered rows do not add up to zero
+		for amount, posting_date in ((1000, add_days(today(), -60)), (200, today())):
+			je = make_journal_entry(
+				account, "_Test Bank - _TC", amount, posting_date=posting_date, save=False
+			)
+			je.accounts[0].update(values)
+			je.insert()
+			je.submit()
+
+		for fieldname, value in values.items():
+			with self.subTest(fieldname=fieldname):
+				filters = frappe._dict(
+					company=self.company, from_date=add_days(today(), -30), to_date=today()
+				)
+				filters[fieldname] = [value]
+				rows = {row.get("account"): row for row in execute(filters)[1]}
+
+				self.assertEqual(rows["'Opening'"]["debit"], 1000)
+				self.assertEqual(rows["'Total'"]["debit"], 200)
+				self.assertEqual(rows["'Closing (Opening + Total)'"]["debit"], 1200)
+
 	def test_blank_accounting_dimension_filter(self):
 		from erpnext.accounts.doctype.journal_entry.test_journal_entry import make_journal_entry
 
