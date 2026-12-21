@@ -8,7 +8,7 @@ app_email = "hello@frappe.io"
 app_license = "GNU General Public License (v3)"
 source_link = "https://github.com/frappe/erpnext"
 app_logo_url = "/assets/erpnext/images/erpnext-logo.svg"
-app_home = "/desk"
+app_home = "/desk/home"
 
 add_to_apps_screen = [
 	{
@@ -16,9 +16,34 @@ add_to_apps_screen = [
 		"logo": "/assets/erpnext/images/erpnext-logo.svg",
 		"title": app_title,
 		"route": app_home,
+		"setup_wizard_text": "Let's give your business a home.",
 		"has_permission": "erpnext.check_app_permission",
+		"sequence_id": 1,
 	}
 ]
+
+# Modules that are only accessible via code and not via the UI. These modules are not shown in the sidebar or in the modules list.
+code_only_modules = {
+	# Integrations and Utilities are a handful of settings and tools each, so they sit in the Setup
+	# sidebar with the rest of the configuration rather than taking two places in the dock.
+	"ERPNext Integrations": ["Setup"],
+	"Utilities": ["Setup"],
+	"Telephony": ["Setup"],
+	# Its one doctype, Communication Medium, describes how a call reaches someone, so it sits in
+	# the Integrations section beside the call settings rather than in a shell of its own.
+	"Communication": ["Setup"],
+	"EDI": ["Setup"],
+	"Bulk Transaction": ["Setup"],
+	# Subcontracting is sending work out to be manufactured, so its orders and receipts live in the
+	# Manufacturing sidebar.
+	"Subcontracting": ["Manufacturing"],
+	# Its records are country-specific tax settings and returns, so they sit with the rest of the
+	# tax setup and reports in Accounts.
+	"Regional": ["Accounts"],
+	# Maintenance schedules and visits are after-sales upkeep of what was sold, so they live in a
+	# Maintenance section of the Quality sidebar.
+	"Maintenance": ["Quality Management"],
+}
 
 develop_version = "15.x.x-develop"
 
@@ -29,6 +54,7 @@ email_css = "email_erpnext.bundle.css"
 
 app_include_icons = [
 	"/assets/erpnext/icons/pos-icons.svg",
+	"/assets/erpnext/icons/module-icons.svg",
 ]
 
 web_include_icons = [
@@ -37,6 +63,17 @@ web_include_icons = [
 
 doctype_js = {
 	"Address": "public/js/address.js",
+	"Customer": [
+		"public/js/party_overview.js",
+		"public/js/customer_overview.js",
+		"public/js/party_items.js",
+	],
+	"Supplier": [
+		"public/js/party_overview.js",
+		"public/js/supplier_overview.js",
+		"public/js/party_items.js",
+	],
+	"Sales Order": "public/js/sales_order_proforma.js",
 	"Communication": "public/js/communication.js",
 	"Event": "public/js/event.js",
 	"Newsletter": "public/js/newsletter.js",
@@ -55,7 +92,10 @@ page_js = {"print": "public/js/print.js"}
 
 extend_doctype_class = {"Address": "erpnext.accounts.custom.address.ERPNextAddress"}
 
-override_whitelisted_methods = {"frappe.www.contact.send_message": "erpnext.templates.utils.send_message"}
+override_whitelisted_methods = {
+	"frappe.www.contact.send_message": "erpnext.templates.utils.send_message",
+	"erpnext.accounts.doctype.accounting_dimension.accounting_dimension.get_dimensions": "erpnext.accounts.doctype.accounting_dimension.accounting_dimension.get_dimensions_for_user",
+}
 
 welcome_email = "erpnext.setup.utils.welcome_email"
 
@@ -67,11 +107,14 @@ after_install = "erpnext.setup.install.after_install"
 
 after_app_install = "erpnext.setup.install.after_app_install"
 after_app_uninstall = "erpnext.setup.install.after_app_uninstall"
+after_migrate = "erpnext.setup.doctype.territory.territory.restrict_customer_territory_permissions"
+
+# patches that must stop the migration when they fail, even with `bench migrate --skip-failing`
+never_skip_patches = ["erpnext.patches.v16_0.update_serial_batch_entries"]
 
 boot_session = "erpnext.startup.boot.boot_session"
 notification_config = "erpnext.startup.notifications.get_notification_config"
 get_help_messages = "erpnext.utilities.activation.get_help_messages"
-leaderboards = "erpnext.startup.leaderboard.get_leaderboards"
 filters_config = "erpnext.startup.filters.get_filters_config"
 additional_print_settings = "erpnext.controllers.print_settings.get_print_settings"
 
@@ -96,10 +139,6 @@ demo_master_doctypes = [
 	"supplier_group",
 	"customer",
 	"supplier",
-]
-demo_transaction_doctypes = [
-	"purchase_order",
-	"sales_order",
 ]
 
 jinja = {
@@ -308,6 +347,48 @@ sounds = [
 
 has_upload_permission = {"Employee": "erpnext.setup.doctype.employee.employee.has_upload_permission"}
 
+permission_query_conditions = {
+	"Asset Activity": "erpnext.assets.doctype.asset_activity.asset_activity.get_permission_query_conditions",
+	"Call Log": "erpnext.telephony.doctype.call_log.call_log.get_permission_query_conditions",
+	"Contract": "erpnext.crm.doctype.contract.contract.get_permission_query_conditions",
+	"Voice Call Settings": "erpnext.telephony.doctype.voice_call_settings.voice_call_settings.get_permission_query_conditions",
+	"Item": "erpnext.stock.doctype.company_restriction.company_restriction.get_permission_query_conditions",
+	"Customer": "erpnext.stock.doctype.company_restriction.company_restriction.get_permission_query_conditions",
+	"Supplier": "erpnext.stock.doctype.company_restriction.company_restriction.get_permission_query_conditions",
+	"Activity Cost": "erpnext.controllers.linked_company_permission.get_permission_query_conditions",
+	"Asset Maintenance Log": "erpnext.controllers.linked_company_permission.get_permission_query_conditions",
+	"Asset Shift Allocation": "erpnext.controllers.linked_company_permission.get_permission_query_conditions",
+	"Bank Guarantee": "erpnext.controllers.linked_company_permission.get_permission_query_conditions",
+	"Delivery Schedule Item": "erpnext.controllers.linked_company_permission.get_permission_query_conditions",
+	"Packing Slip": "erpnext.controllers.linked_company_permission.get_permission_query_conditions",
+	"Process Payment Reconciliation Log": "erpnext.controllers.linked_company_permission.get_permission_query_conditions",
+	"Process Period Closing Voucher": "erpnext.controllers.linked_company_permission.get_permission_query_conditions",
+	"Process Subscription": "erpnext.controllers.linked_company_permission.get_permission_query_conditions",
+	"Project Update": "erpnext.controllers.linked_company_permission.get_permission_query_conditions",
+	"*": "erpnext.stock.doctype.company_restriction.company_restriction.get_inherited_permission_query_conditions",
+}
+
+has_permission = {
+	"Call Log": "erpnext.telephony.doctype.call_log.call_log.has_permission",
+	"Contract": "erpnext.crm.doctype.contract.contract.has_permission",
+	"Voice Call Settings": "erpnext.telephony.doctype.voice_call_settings.voice_call_settings.has_permission",
+	"Asset Activity": "erpnext.assets.doctype.asset_activity.asset_activity.has_permission",
+	"Item": "erpnext.stock.doctype.company_restriction.company_restriction.has_permission",
+	"Customer": "erpnext.stock.doctype.company_restriction.company_restriction.has_permission",
+	"Supplier": "erpnext.stock.doctype.company_restriction.company_restriction.has_permission",
+	"Activity Cost": "erpnext.controllers.linked_company_permission.has_permission",
+	"Asset Maintenance Log": "erpnext.controllers.linked_company_permission.has_permission",
+	"Asset Shift Allocation": "erpnext.controllers.linked_company_permission.has_permission",
+	"Bank Guarantee": "erpnext.controllers.linked_company_permission.has_permission",
+	"Delivery Schedule Item": "erpnext.controllers.linked_company_permission.has_permission",
+	"Packing Slip": "erpnext.controllers.linked_company_permission.has_permission",
+	"Process Payment Reconciliation Log": "erpnext.controllers.linked_company_permission.has_permission",
+	"Process Period Closing Voucher": "erpnext.controllers.linked_company_permission.has_permission",
+	"Process Subscription": "erpnext.controllers.linked_company_permission.has_permission",
+	"Project Update": "erpnext.controllers.linked_company_permission.has_permission",
+	"*": "erpnext.stock.doctype.company_restriction.company_restriction.has_inherited_permission",
+}
+
 has_website_permission = {
 	"Sales Order": "erpnext.controllers.website_list_for_contact.has_website_permission",
 	"Quotation": "erpnext.controllers.website_list_for_contact.has_website_permission",
@@ -319,7 +400,6 @@ has_website_permission = {
 	"Delivery Note": "erpnext.controllers.website_list_for_contact.has_website_permission",
 	"Issue": "erpnext.support.doctype.issue.issue.has_website_permission",
 	"Timesheet": "erpnext.controllers.website_list_for_contact.has_website_permission",
-	"Project": "erpnext.controllers.website_list_for_contact.has_website_permission",
 }
 
 
@@ -344,15 +424,25 @@ period_closing_doctypes = [
 	"Subcontracting Receipt",
 ]
 
+sqlite_search = ["erpnext.stock.doctype.item.item_search.ItemSearch"]
+
 doc_events = {
 	"*": {
 		"validate": [
 			"erpnext.support.doctype.service_level_agreement.service_level_agreement.apply",
 			"erpnext.setup.doctype.transaction_deletion_record.transaction_deletion_record.check_for_running_deletion_job",
+			"erpnext.stock.doctype.company_restriction.company_restriction.validate_transaction_company",
 		],
 	},
 	tuple(period_closing_doctypes): {
 		"validate": "erpnext.accounts.doctype.accounting_period.accounting_period.validate_accounting_period_on_doc_save",
+	},
+	"Item": {
+		"on_update": "erpnext.stock.doctype.item.item_search.reindex_item",
+		"after_rename": "erpnext.stock.doctype.item.item_search.reindex_renamed_item",
+	},
+	("Item", "Customer", "Supplier"): {
+		"validate": "erpnext.stock.doctype.company_restriction.company_restriction.validate_allowed_companies",
 	},
 	"Stock Entry": {
 		"on_submit": "erpnext.stock.doctype.material_request.material_request.update_completed_and_requested_qty",
@@ -367,6 +457,7 @@ doc_events = {
 		"on_update": [
 			"erpnext.support.doctype.service_level_agreement.service_level_agreement.on_communication_update",
 			"erpnext.support.doctype.issue.issue.set_first_response_time",
+			"erpnext.support.doctype.issue.issue.reopen_issue_without_sla",
 		],
 		"after_insert": [
 			"erpnext.crm.utils.link_communications_with_prospect",
@@ -397,6 +488,9 @@ doc_events = {
 	"Payment Entry": {
 		"on_trash": "erpnext.regional.check_deletion_permission",
 	},
+	"Company": {
+		"after_rename": "erpnext.regional.rename_vat_settings",
+	},
 	"Address": {
 		"validate": [
 			"erpnext.regional.italy.utils.set_state_code",
@@ -404,14 +498,33 @@ doc_events = {
 	},
 	"Contact": {
 		"on_trash": "erpnext.support.doctype.issue.issue.update_issue",
-		"after_insert": "erpnext.telephony.doctype.call_log.call_log.link_existing_conversations",
+		"on_update": "erpnext.telephony.doctype.call_log.call_log.link_existing_conversations",
 		"validate": ["erpnext.crm.utils.update_lead_phone_numbers"],
+	},
+	"Lead": {
+		"on_update": "erpnext.telephony.doctype.call_log.call_log.link_existing_conversations",
 	},
 	"Email Unsubscribe": {
 		"after_insert": "erpnext.crm.doctype.email_campaign.email_campaign.unsubscribe_recipient"
 	},
 	"Integration Request": {
 		"validate": "erpnext.accounts.doctype.payment_request.payment_request.validate_payment"
+	},
+	# after the controller's validate and the doctype's own validate hooks above, so the terms see the values they set
+	(
+		"Quotation",
+		"Sales Order",
+		"Delivery Note",
+		"Sales Invoice",
+		"POS Invoice",
+		"Supplier Quotation",
+		"Purchase Order",
+		"Purchase Receipt",
+		"Purchase Invoice",
+		"Material Request",
+		"Request for Quotation",
+	): {
+		"validate": "erpnext.setup.doctype.terms_and_conditions.terms_and_conditions.set_terms",
 	},
 }
 
@@ -422,11 +535,9 @@ naming_series_variables = {
 	for variable in naming_series_variables_list
 }
 
-# On cancel event Payment Entry will be exempted and all linked submittable doctype will get cancelled.
-# to maintain data integrity we exempted payment entry. it will un-link when sales invoice get cancelled.
-# if payment entry not in auto cancel exempted doctypes it will cancel payment entry.
 auto_cancel_exempted_doctypes = [
 	"Payment Entry",
+	"Asset Depreciation Schedule",
 ]
 
 scheduler_events = {
@@ -435,15 +546,12 @@ scheduler_events = {
 			"erpnext.manufacturing.doctype.bom_update_log.bom_update_log.resume_bom_cost_update_jobs",
 			"erpnext.stock.doctype.repost_item_valuation.repost_item_valuation.run_parallel_reposting",
 		],
-		# Hourly but offset by 30 minutes
-		"30 * * * *": [
-			"erpnext.accounts.doctype.gl_entry.gl_entry.rename_gle_sle_docs",
-		],
 		# Daily but offset by 45 minutes
 		"45 0 * * *": [],
 	},
 	"hourly": [
 		"erpnext.projects.doctype.project.project.hourly_reminder",
+		"erpnext.support.doctype.service_level_agreement.service_level_agreement.fail_overdue_agreements",
 	],
 	"hourly_long": [],
 	"hourly_maintenance": [
@@ -491,7 +599,7 @@ scheduler_events = {
 	],
 	"weekly": [
 		"erpnext.accounts.utils.auto_create_exchange_rate_revaluation_weekly",
-		"erpnext.stock.doctype.stock_reposting_settings.stock_reposting_settings.repost_incorrect_valuation_entries",
+		"erpnext.stock.stock_ledger_audit.audit_stock_ledger_entries",
 	],
 	"monthly_long": [
 		"erpnext.accounts.deferred_revenue.process_deferred_accounting",
@@ -551,6 +659,7 @@ accounting_dimension_doctypes = [
 	"Journal Entry Account",
 	"Journal Entry Template Account",
 	"Material Request Item",
+	"Request for Quotation Item",
 	"Delivery Note Item",
 	"Purchase Receipt Item",
 	"Stock Entry Detail",
@@ -559,6 +668,7 @@ accounting_dimension_doctypes = [
 	"Purchase Taxes and Charges",
 	"Shipping Rule",
 	"Landed Cost Item",
+	"Landed Cost Taxes and Charges",
 	"Asset Value Adjustment",
 	"Asset Repair",
 	"Asset Capitalization",
@@ -639,45 +749,34 @@ global_search_doctypes = {
 		{"doctype": "Customer", "index": 0},
 		{"doctype": "Supplier", "index": 1},
 		{"doctype": "Item", "index": 2},
-		{"doctype": "Warehouse", "index": 3},
-		{"doctype": "Account", "index": 4},
-		{"doctype": "Employee", "index": 5},
-		{"doctype": "BOM", "index": 6},
-		{"doctype": "Sales Invoice", "index": 7},
-		{"doctype": "Sales Order", "index": 8},
-		{"doctype": "Quotation", "index": 9},
-		{"doctype": "Work Order", "index": 10},
-		{"doctype": "Purchase Order", "index": 11},
-		{"doctype": "Purchase Receipt", "index": 12},
-		{"doctype": "Purchase Invoice", "index": 13},
-		{"doctype": "Delivery Note", "index": 14},
-		{"doctype": "Stock Entry", "index": 15},
-		{"doctype": "Material Request", "index": 16},
-		{"doctype": "Delivery Trip", "index": 17},
-		{"doctype": "Pick List", "index": 18},
-		{"doctype": "Payment Entry", "index": 22},
-		{"doctype": "Lead", "index": 23},
-		{"doctype": "Opportunity", "index": 24},
-		{"doctype": "Item Price", "index": 25},
-		{"doctype": "Purchase Taxes and Charges Template", "index": 26},
-		{"doctype": "Sales Taxes and Charges", "index": 27},
-		{"doctype": "Asset", "index": 28},
-		{"doctype": "Project", "index": 29},
-		{"doctype": "Task", "index": 30},
-		{"doctype": "Timesheet", "index": 31},
-		{"doctype": "Issue", "index": 32},
-		{"doctype": "Serial No", "index": 33},
-		{"doctype": "Batch", "index": 34},
-		{"doctype": "Branch", "index": 35},
-		{"doctype": "Department", "index": 36},
-		{"doctype": "Designation", "index": 38},
-		{"doctype": "Maintenance Schedule", "index": 45},
-		{"doctype": "Maintenance Visit", "index": 46},
-		{"doctype": "Warranty Claim", "index": 47},
+		{"doctype": "Sales Invoice", "index": 3},
+		{"doctype": "Purchase Invoice", "index": 4},
+		{"doctype": "Sales Order", "index": 5},
+		{"doctype": "Purchase Order", "index": 6},
+		{"doctype": "Quotation", "index": 7},
+		{"doctype": "Delivery Note", "index": 8},
+		{"doctype": "Purchase Receipt", "index": 9},
+		{"doctype": "Payment Entry", "index": 10},
+		{"doctype": "Journal Entry", "index": 11},
+		{"doctype": "Lead", "index": 12},
+		{"doctype": "Opportunity", "index": 13},
+		{"doctype": "Supplier Quotation", "index": 14},
+		{"doctype": "Material Request", "index": 15},
+		{"doctype": "Stock Entry", "index": 16},
+		{"doctype": "Work Order", "index": 17},
+		{"doctype": "BOM", "index": 18},
+		{"doctype": "Project", "index": 19},
+		{"doctype": "Task", "index": 20},
+		{"doctype": "Issue", "index": 21},
+		{"doctype": "Asset", "index": 22},
+		{"doctype": "Serial No", "index": 23},
+		{"doctype": "Batch", "index": 24},
+		{"doctype": "Employee", "index": 25},
 	],
 }
 
 ignore_links_on_delete = [
+	"Asset Activity",
 	"Tax Withholding Entry",
 ]
 
@@ -709,3 +808,20 @@ repost_allowed_doctypes = [
 	"Payment Entry",
 	"Purchase Receipt",
 ]
+
+
+# Data Import
+# -----------
+# Import a Customer or Supplier with its contacts and addresses in one file.
+data_import_providers = {
+	"Customer": "erpnext.utilities.party_import_provider.PartyImportProvider",
+	"Supplier": "erpnext.utilities.party_import_provider.PartyImportProvider",
+}
+
+# Financial Report Template
+# -------------------------
+# Methods that "Custom API" rows of a Financial Report Template can call, as exact dotted paths.
+# A method must also be whitelisted and permit GET. It runs as the user who runs the report,
+# so it must check that user's permissions and must not change data.
+# financial_report_template_methods = ["my_app.financial_reports.get_kpi_data"]
+financial_report_template_methods = []

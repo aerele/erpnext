@@ -49,6 +49,7 @@ class SubcontractingReceiptItem(Document):
 		rejected_serial_and_batch_bundle: DF.Link | None
 		rejected_serial_no: DF.SmallText | None
 		rejected_warehouse: DF.Link | None
+		return_qty_from_rejected_warehouse: DF.Check
 		returned_qty: DF.Float
 		rm_cost_per_qty: DF.Currency
 		rm_supp_cost: DF.Currency
@@ -64,7 +65,7 @@ class SubcontractingReceiptItem(Document):
 		subcontracting_receipt_item: DF.Data | None
 		secondary_item_type: DF.Literal["", "Co-Product", "By-Product", "Scrap", "Additional Finished Good"]
 		use_serial_batch_fields: DF.Check
-		valuation_type: DF.Literal["", "Valuation Rate", "% of FG Cost", "Manual"]
+		valuation_type: DF.Literal["", "Valuation Rate", "% of Component Cost", "Manual"]
 		warehouse: DF.Link | None
 	# end: auto-generated types
 

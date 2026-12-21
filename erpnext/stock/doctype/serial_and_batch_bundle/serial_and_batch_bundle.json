@@ -2,7 +2,9 @@
  "actions": [],
  "autoname": "hash",
  "creation": "2023-08-11 17:22:12.907518",
+ "description": "The serial numbers and batches moved in a transaction.",
  "doctype": "DocType",
+ "documentation": "https://docs.frappe.io/erpnext/user/manual/en/serial-and-batch-bundle",
  "editable_grid": 1,
  "engine": "InnoDB",
  "field_order": [
@@ -106,8 +108,7 @@
    "in_list_view": 1,
    "label": "Voucher Type",
    "options": "DocType",
-   "reqd": 1,
-   "search_index": 1
+   "reqd": 1
   },
   {
    "fieldname": "voucher_no",
@@ -150,7 +151,6 @@
    "fieldtype": "Column Break"
   },
   {
-   "allow_on_submit": 1,
    "fieldname": "avg_rate",
    "fieldtype": "Float",
    "label": "Avg Rate",
@@ -158,7 +158,6 @@
    "read_only": 1
   },
   {
-   "allow_on_submit": 1,
    "fieldname": "total_amount",
    "fieldtype": "Float",
    "label": "Total Amount",
@@ -166,7 +165,6 @@
    "read_only": 1
   },
   {
-   "allow_on_submit": 1,
    "fieldname": "total_qty",
    "fieldtype": "Float",
    "label": "Total Qty",
@@ -249,10 +247,11 @@
   }
  ],
  "grid_page_length": 50,
+ "icon": "layers",
  "index_web_pages_for_search": 1,
  "is_submittable": 1,
  "links": [],
- "modified": "2025-09-24 16:24:48.154853",
+ "modified": "2026-11-29 12:45:00.000000",
  "modified_by": "Administrator",
  "module": "Stock",
  "name": "Serial and Batch Bundle",
@@ -384,6 +383,34 @@
    "share": 1,
    "submit": 1,
    "write": 1
+  },
+  {
+   "role": "Accounts Manager",
+   "select": 1
+  },
+  {
+   "role": "Accounts User",
+   "select": 1
+  },
+  {
+   "role": "Maintenance Manager",
+   "select": 1
+  },
+  {
+   "role": "Maintenance User",
+   "select": 1
+  },
+  {
+   "role": "Quality Manager",
+   "select": 1
+  },
+  {
+   "role": "Sales Manager",
+   "select": 1
+  },
+  {
+   "role": "Sales User",
+   "select": 1
   }
  ],
  "row_format": "Dynamic",

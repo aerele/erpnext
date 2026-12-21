@@ -3,7 +3,9 @@
  "allow_import": 1,
  "autoname": "naming_series:",
  "creation": "2016-05-16 11:42:29.632528",
+ "description": "How much a cost center or project may spend over a fiscal year.",
  "doctype": "DocType",
+ "documentation": "https://docs.frappe.io/erpnext/user/manual/en/budgeting",
  "editable_grid": 1,
  "engine": "InnoDB",
  "field_order": [
@@ -46,7 +48,8 @@
   "action_if_annual_exceeded_on_cumulative_expense",
   "action_if_accumulated_monthly_exceeded_on_cumulative_expense",
   "section_break_kkan",
-  "revision_of"
+  "revision_of",
+  "commitment_version"
  ],
  "fields": [
   {
@@ -262,6 +265,15 @@
    "read_only": 1
   },
   {
+   "default": "0",
+   "fieldname": "commitment_version",
+   "fieldtype": "Int",
+   "hidden": 1,
+   "label": "Commitment Version",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
    "default": "1",
    "fieldname": "distribute_equally",
    "fieldtype": "Check",
@@ -330,10 +342,11 @@
   }
  ],
  "grid_page_length": 50,
+ "icon": "piggy-bank",
  "index_web_pages_for_search": 1,
  "is_submittable": 1,
  "links": [],
- "modified": "2025-12-10 02:35:01.197613",
+ "modified": "2026-12-03 22:10:33.219808",
  "modified_by": "Administrator",
  "module": "Accounts",
  "name": "Budget",

@@ -46,23 +46,27 @@ frappe.ui.form.on("Payment Entry", {
 	},
 
 	setup: function (frm) {
-		frm.set_query("paid_from", function () {
+		frm.set_query("paid_from", function (doc) {
 			frm.events.validate_company(frm);
 
 			var account_types = ["Pay", "Internal Transfer"].includes(frm.doc.payment_type)
 				? ["Bank", "Cash"]
 				: [frappe.boot.party_account_types[frm.doc.party_type]];
+			let filters = {
+				account_type: ["in", account_types],
+				is_group: 0,
+				company: doc.company,
+			};
 
 			if (frm.doc.party_type == "Shareholder") {
 				account_types.push("Equity");
 			}
+			if (doc.payment_type == "Internal Transfer" && doc.paid_to) {
+				filters.name = ["!=", doc.paid_to];
+			}
 
 			return {
-				filters: {
-					account_type: ["in", account_types],
-					is_group: 0,
-					company: frm.doc.company,
-				},
+				filters,
 			};
 		});
 
@@ -106,21 +110,25 @@ frappe.ui.form.on("Payment Entry", {
 			}
 		});
 
-		frm.set_query("paid_to", function () {
+		frm.set_query("paid_to", function (doc) {
 			frm.events.validate_company(frm);
 
 			var account_types = ["Receive", "Internal Transfer"].includes(frm.doc.payment_type)
 				? ["Bank", "Cash"]
 				: [frappe.boot.party_account_types[frm.doc.party_type]];
+			let filters = {
+				account_type: ["in", account_types],
+				is_group: 0,
+				company: doc.company,
+			};
 			if (frm.doc.party_type == "Shareholder") {
 				account_types.push("Equity");
 			}
+			if (doc.payment_type == "Internal Transfer" && doc.paid_from) {
+				filters.name = ["!=", doc.paid_from];
+			}
 			return {
-				filters: {
-					account_type: ["in", account_types],
-					is_group: 0,
-					company: frm.doc.company,
-				},
+				filters,
 			};
 		});
 
@@ -414,21 +422,17 @@ frappe.ui.form.on("Payment Entry", {
 
 	show_general_ledger: function (frm) {
 		if (frm.doc.docstatus > 0) {
-			frm.add_custom_button(
-				__("Ledger"),
-				function () {
-					frappe.route_options = {
-						voucher_no: frm.doc.name,
-						from_date: frm.doc.posting_date,
-						to_date: moment(frm.doc.modified).format("YYYY-MM-DD"),
-						company: frm.doc.company,
-						categorize_by: "",
-						show_cancelled_entries: frm.doc.docstatus === 2,
-					};
-					frappe.set_route("query-report", "General Ledger");
-				},
-				"fa fa-table"
-			);
+			frm.add_custom_button(__("Ledger"), function () {
+				frappe.route_options = {
+					voucher_no: frm.doc.name,
+					from_date: frm.doc.posting_date,
+					to_date: moment(frm.doc.modified).format("YYYY-MM-DD"),
+					company: frm.doc.company,
+					categorize_by: "",
+					show_cancelled_entries: frm.doc.docstatus === 2,
+				};
+				frappe.set_route("query-report", "General Ledger");
+			});
 		}
 	},
 
@@ -480,6 +484,8 @@ frappe.ui.form.on("Payment Entry", {
 				return {
 					query: "erpnext.controllers.queries.employee_query",
 				};
+			} else if (["Customer", "Supplier"].includes(frm.doc.party_type)) {
+				return erpnext.queries.party(frm.doc);
 			} else if (frm.doc.party_type == "Shareholder") {
 				return {
 					filters: {
@@ -528,6 +534,7 @@ frappe.ui.form.on("Payment Entry", {
 
 			return frappe.call({
 				method: "erpnext.accounts.doctype.payment_entry.payment_entry.get_party_details",
+				type: "GET",
 				args: {
 					company: frm.doc.company,
 					party_type: frm.doc.party_type,
@@ -564,7 +571,13 @@ frappe.ui.form.on("Payment Entry", {
 									frm.set_value("party_bank_account", r.message.party_bank_account);
 								}
 								if (r.message.bank_account) {
-									frm.set_value("bank_account", r.message.bank_account);
+									// Auto-filled default bank account should not override Mode of Payment account
+									frm.set_bank_account_based_on_party = true;
+									return frm
+										.set_value("bank_account", r.message.bank_account)
+										.finally(() => {
+											frm.set_bank_account_based_on_party = false;
+										});
 								}
 							},
 							() =>
@@ -643,10 +656,10 @@ frappe.ui.form.on("Payment Entry", {
 	},
 
 	set_account_currency_and_balance: function (frm, account, currency_field, callback_function) {
-		var company_currency = frappe.get_doc(":Company", frm.doc.company).default_currency;
 		if (frm.doc.posting_date && account) {
 			frappe.call({
 				method: "erpnext.accounts.doctype.payment_entry.payment_entry.get_account_details",
+				type: "GET",
 				args: {
 					account: account,
 					date: frm.doc.posting_date,
@@ -655,6 +668,25 @@ frappe.ui.form.on("Payment Entry", {
 				callback: function (r, rt) {
 					if (r.message) {
 						frappe.run_serially([
+							() => {
+								// bank side amount is re-derived from the party side amount below
+								// when the bank account currency changes
+								if (r.message["account_currency"] == frm.doc[currency_field]) return;
+
+								if (
+									frm.doc.payment_type == "Pay" &&
+									currency_field == "paid_from_account_currency" &&
+									frm.doc.received_amount
+								) {
+									frm.doc.paid_amount = 0;
+								} else if (
+									frm.doc.payment_type == "Receive" &&
+									currency_field == "paid_to_account_currency" &&
+									frm.doc.paid_amount
+								) {
+									frm.doc.received_amount = 0;
+								}
+							},
 							() => frm.set_value(currency_field, r.message["account_currency"]),
 							() => {
 								if (
@@ -678,19 +710,6 @@ frappe.ui.form.on("Payment Entry", {
 
 									if (!frm.doc.paid_amount && frm.doc.received_amount)
 										frm.events.received_amount(frm);
-
-									if (
-										frm.doc.paid_from_account_currency ==
-											frm.doc.paid_to_account_currency &&
-										frm.doc.paid_amount != frm.doc.received_amount
-									) {
-										if (
-											company_currency != frm.doc.paid_from_account_currency &&
-											frm.doc.payment_type == "Pay"
-										) {
-											frm.doc.paid_amount = frm.doc.received_amount;
-										}
-									}
 								}
 							},
 							() => {
@@ -733,6 +752,7 @@ frappe.ui.form.on("Payment Entry", {
 	set_current_exchange_rate: function (frm, exchange_rate_field, from_currency, to_currency) {
 		frappe.call({
 			method: "erpnext.setup.utils.get_exchange_rate",
+			type: "GET",
 			args: {
 				transaction_date: frm.doc.posting_date,
 				from_currency: from_currency,
@@ -1028,6 +1048,7 @@ frappe.ui.form.on("Payment Entry", {
 
 		return frappe.call({
 			method: "erpnext.accounts.doctype.payment_entry.payment_entry.get_outstanding_reference_documents",
+			type: "QUERY",
 			args: {
 				args: args,
 			},
@@ -1346,32 +1367,57 @@ frappe.ui.form.on("Payment Entry", {
 	},
 
 	bank_account: function (frm) {
-		if (frm.set_company_bank_account_based_on_coa) return;
+		if (frm.set_company_bank_account_based_on_coa) {
+			frm.set_company_bank_account_based_on_coa = false;
+			return;
+		}
 
-		const field = frm.doc.payment_type == "Pay" ? "paid_from" : "paid_to";
-		if (frm.doc.bank_account && ["Pay", "Receive"].includes(frm.doc.payment_type)) {
+		// Only the current event is an automatic selection; later user edits must take precedence.
+		const auto_filled = frm.set_bank_account_based_on_party;
+		frm.set_bank_account_based_on_party = false;
+		const { bank_account, company, payment_type, mode_of_payment } = frm.doc;
+		const field = payment_type == "Pay" ? "paid_from" : "paid_to";
+		if (bank_account && ["Pay", "Receive"].includes(payment_type)) {
 			frappe.call({
 				method: "erpnext.accounts.doctype.bank_account.bank_account.get_bank_account_details",
+				type: "GET",
 				args: {
-					bank_account: frm.doc.bank_account,
+					bank_account,
 				},
 				callback: function (r) {
+					if (
+						frm.doc.bank_account != bank_account ||
+						frm.doc.company != company ||
+						frm.doc.payment_type != payment_type ||
+						frm.doc.mode_of_payment != mode_of_payment
+					)
+						return;
+
 					if (r.message) {
-						if (!frm.doc.mode_of_payment) {
+						if (!auto_filled || !mode_of_payment) {
 							frm.set_value(field, r.message.account);
 						} else {
 							frappe.call({
 								method: "frappe.client.get_value",
+								type: "QUERY",
 								args: {
 									doctype: "Mode of Payment Account",
 									filters: {
-										parent: frm.doc.mode_of_payment,
-										company: frm.doc.company,
+										parent: mode_of_payment,
+										company,
 									},
 									fieldname: "default_account",
 									parent: "Mode of Payment",
 								},
 								callback: function (res) {
+									if (
+										frm.doc.bank_account != bank_account ||
+										frm.doc.company != company ||
+										frm.doc.payment_type != payment_type ||
+										frm.doc.mode_of_payment != mode_of_payment
+									)
+										return;
+
 									if (!res.message.default_account) {
 										frm.set_value(field, r.message.account);
 									}
@@ -1393,23 +1439,36 @@ frappe.ui.form.on("Payment Entry", {
 
 		if (!frm.doc.company || !frm.doc[field]) return;
 
-		frm.set_company_bank_account_based_on_coa = true;
+		const account = frm.doc[field];
+		const { bank_account, company, payment_type } = frm.doc;
 
 		frappe.call({
 			method: "frappe.client.get_value",
+			type: "QUERY",
 			args: {
 				doctype: "Bank Account",
 				filters: {
-					company: frm.doc.company,
-					account: frm.doc[field],
+					company,
+					account,
 					disabled: 0,
 				},
 				fieldname: ["name"],
 			},
-			callback: async function (r) {
-				if (r.message) await frm.set_value("bank_account", r.message.name);
+			callback: function (r) {
+				if (
+					frm.doc[field] != account ||
+					frm.doc.bank_account != bank_account ||
+					frm.doc.company != company ||
+					frm.doc.payment_type != payment_type
+				)
+					return;
 
-				frm.set_company_bank_account_based_on_coa = false;
+				if (r.message) {
+					frm.set_company_bank_account_based_on_coa = true;
+					return frm.set_value("bank_account", r.message.name).finally(() => {
+						frm.set_company_bank_account_based_on_coa = false;
+					});
+				}
 			},
 		});
 	},
@@ -1440,6 +1499,7 @@ frappe.ui.form.on("Payment Entry", {
 
 		frappe.call({
 			method: "erpnext.controllers.accounts_controller.get_taxes_and_charges",
+			type: "GET",
 			args: {
 				master_doctype: master_doctype,
 				master_name: taxes_and_charges,
@@ -1740,6 +1800,7 @@ frappe.ui.form.on("Payment Entry", {
 		return new Promise((resolve, reject) => {
 			frappe.call({
 				method: "erpnext.accounts.doctype.payment_entry.payment_entry.get_linked_bank_transactions",
+				type: "GET",
 				args: { payment_entry: frm.doc.name },
 				callback: function (r) {
 					const linked = r.message || [];
@@ -1777,6 +1838,7 @@ frappe.ui.form.on("Payment Entry Reference", {
 		if (row.reference_name && row.reference_doctype) {
 			return frappe.call({
 				method: "erpnext.accounts.doctype.payment_entry.payment_entry.get_reference_details",
+				type: "GET",
 				args: {
 					reference_doctype: row.reference_doctype,
 					reference_name: row.reference_name,
@@ -1786,6 +1848,7 @@ frappe.ui.form.on("Payment Entry Reference", {
 							: frm.doc.paid_to_account_currency,
 					party_type: frm.doc.party_type,
 					party: frm.doc.party,
+					party_account: frm.doc.payment_type == "Receive" ? frm.doc.paid_from : frm.doc.paid_to,
 				},
 				callback: function (r, rt) {
 					if (r.message) {
@@ -1847,6 +1910,16 @@ frappe.ui.form.on("Advance Taxes and Charges", {
 	},
 });
 
+frappe.ui.form.on("Tax Withholding Entry", {
+	taxable_amount: function (frm, cdt, cdn) {
+		erpnext.utils.set_withholding_amount(cdt, cdn);
+	},
+
+	tax_rate: function (frm, cdt, cdn) {
+		erpnext.utils.set_withholding_amount(cdt, cdn);
+	},
+});
+
 frappe.ui.form.on("Payment Entry Deduction", {
 	before_deductions_remove: function (doc, cdt, cdn) {
 		const row = frappe.get_doc(cdt, cdn);
@@ -1895,6 +1968,7 @@ function get_included_taxes(frm) {
 function get_company_defaults(company) {
 	return frappe.call({
 		method: "erpnext.accounts.doctype.payment_entry.payment_entry.get_company_defaults",
+		type: "GET",
 		args: {
 			company: company,
 		},

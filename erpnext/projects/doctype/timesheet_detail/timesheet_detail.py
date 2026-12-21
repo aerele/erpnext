@@ -68,31 +68,48 @@ class TimesheetDetail(Document):
 			self.billing_hours = 0
 			return
 
-		if flt(self.billing_hours) == 0.0:
+		if flt(self.billing_hours) == 0.0 or self.is_hours_changed():
 			self.billing_hours = self.hours
 
-	def update_cost(self, employee: str):
-		"""Update costing and billing rates based on activity type."""
-		from erpnext.projects.doctype.timesheet.timesheet import get_activity_cost
+	def is_hours_changed(self):
+		"""Hours changed but the billing hours did not, e.g. through the API."""
+		previous = self.get_doc_before_save()
+		if not previous or flt(previous.billing_hours) != flt(self.billing_hours):
+			return False
 
-		if not self.is_billable and not self.activity_type:
-			return
+		return previous.get_hours() != self.get_hours()
 
-		rate = get_activity_cost(employee, self.activity_type)
-		if not rate:
-			return
+	def get_hours(self):
+		"""Hours from the times if set, as entered hours can carry more decimals."""
+		if self.from_time and self.to_time:
+			return time_diff_in_hours(self.to_time, self.from_time)
+		return flt(self.hours)
 
-		self.billing_rate = (
-			flt(rate.get("billing_rate")) if flt(self.billing_rate) == 0 else self.billing_rate
+	def update_cost(
+		self,
+		employee: str,
+		currency: str | None = None,
+		exchange_rate: float = 1.0,
+		transaction_date: str | None = None,
+	):
+		"""Fill missing rates from the activity cost, then amounts from the rates."""
+		from erpnext.projects.doctype.timesheet.timesheet import _get_activity_cost
+
+		self.update_billing_hours()
+		needs_rate = not flt(self.costing_rate) or (self.is_billable and not flt(self.billing_rate))
+		# a draft without an exchange rate cannot convert the activity cost either
+		rate = (
+			_get_activity_cost(employee, self.activity_type, currency, transaction_date)
+			if self.activity_type and needs_rate and flt(exchange_rate)
+			else {}
 		)
-		self.costing_rate = (
-			flt(rate.get("costing_rate")) if flt(self.costing_rate) == 0 else self.costing_rate
-		)
+		self.billing_rate = flt(self.billing_rate) or flt(rate.get("billing_rate"))
+		self.costing_rate = flt(self.costing_rate) or flt(rate.get("costing_rate"))
 
-		self.billing_amount = self.billing_rate * (self.billing_hours or 0)
-		self.costing_amount = self.costing_rate * (self.hours or 0)
+		self.billing_amount = self.billing_rate * flt(self.billing_hours)
+		self.costing_amount = self.costing_rate * flt(self.hours)
 
-		exchange_rate = flt(frappe.get_value("Timesheet", self.parent, "exchange_rate")) or 1.0
+		exchange_rate = flt(exchange_rate)
 		self.base_billing_rate = flt(self.billing_rate * exchange_rate, self.precision("base_billing_rate"))
 		self.base_costing_rate = flt(self.costing_rate * exchange_rate, self.precision("base_costing_rate"))
 		self.base_billing_amount = flt(
@@ -103,7 +120,9 @@ class TimesheetDetail(Document):
 		)
 
 	def validate_dates(self):
-		"""Validate that to_time is not before from_time."""
+		"""Validate that hours are not negative and to_time is not before from_time."""
+		if flt(self.hours) < 0:
+			frappe.throw(_("Row {0}: Hours value must be greater than zero.").format(self.idx))
 		if self.from_time and self.to_time and time_diff_in_hours(self.to_time, self.from_time) < 0:
 			frappe.throw(_("To Time cannot be before from date"))
 
@@ -126,6 +145,12 @@ class TimesheetDetail(Document):
 						self.idx, frappe.bold(self.task), frappe.bold(self.project)
 					)
 				)
+
+	def validate_activity_type(self):
+		if self.activity_type and frappe.get_cached_value("Activity Type", self.activity_type, "disabled"):
+			frappe.throw(
+				_("Row {0}: Activity Type {1} is disabled").format(self.idx, frappe.bold(self.activity_type))
+			)
 
 	def validate_billing_hours(self):
 		"""Warn if billing hours are more than actual hours."""

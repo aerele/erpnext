@@ -43,6 +43,7 @@ erpnext.PointOfSale.ItemSelector = class {
 	async get_parent_item_group() {
 		const r = await frappe.call({
 			method: "erpnext.selling.page.point_of_sale.point_of_sale.get_parent_item_group",
+			type: "GET",
 			args: {
 				pos_profile: this.pos_profile,
 			},
@@ -52,6 +53,10 @@ erpnext.PointOfSale.ItemSelector = class {
 
 	async load_items_data() {
 		await this.item_ready_group;
+
+		// drop memoized search results so stock qty reflects the latest ledger
+		this.search_index = {};
+		this.cache_epoch = (this.cache_epoch || 0) + 1;
 
 		this.start_item_loading_animation();
 
@@ -76,6 +81,7 @@ erpnext.PointOfSale.ItemSelector = class {
 
 		return frappe.call({
 			method: "erpnext.selling.page.point_of_sale.point_of_sale.get_items",
+			type: "GET",
 			freeze: true,
 			args: { start, page_length, price_list, item_group, search_term, pos_profile },
 		});
@@ -205,7 +211,7 @@ erpnext.PointOfSale.ItemSelector = class {
 								) || 0
 							}</div>
 							<div class="item-uom">${uom}</div>
-							<div class="item-qty-available">${qty_to_display || "Non stock item"}</div>
+							<div class="item-qty-available">${item.is_stock_item ? qty_to_display : __("Non stock item")}</div>
 							`
 					}
 				</div>
@@ -279,14 +285,14 @@ erpnext.PointOfSale.ItemSelector = class {
 		this.search_field.$wrapper.find(".control-input").append(
 			`<span class="link-btn">
 				<a class="btn-open no-decoration" title="${__("Clear")}">
-					${frappe.utils.icon("close", "sm")}
+					${frappe.utils.icon("x", "sm")}
 				</a>
 			</span>`
 		);
 
 		this.item_group_field.$wrapper.find(".link-btn").append(
 			`<a class="btn-clear" tabindex="-1" style="display: inline-block;" title="${__("Clear Link")}">
-				${frappe.utils.icon("close", "xs", "es-icon")}
+				${frappe.utils.icon("x", "xs")}
 			</a>`
 		);
 
@@ -361,7 +367,7 @@ erpnext.PointOfSale.ItemSelector = class {
 			let stock_uom = $item.attr("data-stock-uom");
 
 			// escape(undefined) returns "undefined" then unescape returns "undefined"
-			batch_no = batch_no === "undefined" ? undefined : batch_no;
+			batch_no = ["undefined", "null"].includes(batch_no) ? undefined : batch_no;
 			serial_no = serial_no === "undefined" ? undefined : serial_no;
 			uom = uom === "undefined" ? undefined : uom;
 			rate = rate === "undefined" ? undefined : rate;
@@ -455,11 +461,14 @@ erpnext.PointOfSale.ItemSelector = class {
 			}
 		}
 
+		const epoch = this.cache_epoch;
 		this.get_items({ search_term })
 			.then(({ message }) => {
 				// eslint-disable-next-line no-unused-vars
 				const { items, serial_no, batch_no, barcode } = message;
-				if (search_term && !barcode) {
+				// skip caching if a reload happened while this search was in flight (stale stock qty)
+				if (search_term && !barcode && epoch === this.cache_epoch) {
+					this.search_index[selling_price_list] = this.search_index[selling_price_list] || {};
 					this.search_index[selling_price_list][search_term] = items;
 				}
 				this.items = items;

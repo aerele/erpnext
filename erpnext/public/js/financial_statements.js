@@ -40,9 +40,14 @@ erpnext.financial_statements = {
 
 	_is_special_view: function (column, data) {
 		if (!data) return false;
+
 		const view = get_filter_value("selected_view");
 
 		if (!["Growth", "Margin"].includes(view)) return false;
+
+		// First period of each dim has no prior in Growth → show raw currency, not %.
+		// Margin always shows % for all period columns (income row = 100%).
+		if (view === "Growth" && column.is_first_in_dimension) return false;
 
 		if (get_filter_value("report_template")) {
 			const columnInfo = erpnext.financial_statements._parse_column_info(column.fieldname, data);
@@ -245,7 +250,7 @@ erpnext.financial_statements = {
 	},
 
 	_format_standard_report: function (value, row, column, data, default_formatter, filter) {
-		if (data && column.fieldname == erpnext.financial_statements.name_field) {
+		if (data && column.fieldname == frappe.query_report.report_settings.name_field) {
 			value = data.section_name || data.account_name || value;
 
 			if (filter && filter?.text && filter?.type == "contains") {
@@ -392,6 +397,22 @@ erpnext.financial_statements = {
 			});
 		}
 	},
+
+	get_accounting_dimension_options: function () {
+		const options = ["", "Cost Center", "Project"];
+		frappe
+			.xcall(
+				"erpnext.accounts.doctype.accounting_dimension.accounting_dimension.get_dimensions_for_user",
+				{},
+				"GET"
+			)
+			.then(([dimensions]) => {
+				dimensions.forEach((dimension) => {
+					options.push(dimension.document_type);
+				});
+			});
+		return options;
+	},
 };
 
 function get_filters() {
@@ -417,7 +438,7 @@ function get_filters() {
 			options: ["Fiscal Year", "Date Range"],
 			default: ["Fiscal Year"],
 			reqd: 1,
-			on_change: function () {
+			on_change: function (report) {
 				let filter_based_on = get_filter_value("filter_based_on");
 				frappe.query_report.toggle_filter_display(
 					"from_fiscal_year",
@@ -433,7 +454,9 @@ function get_filters() {
 					filter_based_on === "Fiscal Year"
 				);
 
-				frappe.query_report.refresh();
+				if (!report._no_refresh) {
+					report.refresh();
+				}
 			},
 		},
 		{
@@ -495,7 +518,7 @@ function get_filters() {
 			label: __("Cost Center"),
 			fieldtype: "MultiSelectList",
 			get_data: function (txt) {
-				return frappe.db.get_link_options("Cost Center", txt, {
+				return erpnext.utils.get_link_options("Cost Center", txt, {
 					company: get_filter_value("company"),
 				});
 			},
@@ -506,7 +529,7 @@ function get_filters() {
 			label: __("Project"),
 			fieldtype: "MultiSelectList",
 			get_data: function (txt) {
-				return frappe.db.get_link_options("Project", txt, {
+				return erpnext.utils.get_link_options("Project", txt, {
 					company: get_filter_value("company"),
 				});
 			},

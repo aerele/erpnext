@@ -7,7 +7,8 @@ from datetime import date
 import frappe
 from frappe import _
 from frappe.model.document import Document
-from frappe.query_builder.functions import Sum
+from frappe.query_builder import Criterion
+from frappe.query_builder.functions import Coalesce, Sum
 from frappe.utils import add_months, flt, fmt_money, get_last_day, getdate, month_diff
 from frappe.utils.data import get_first_day, nowdate
 
@@ -23,6 +24,32 @@ class BudgetError(frappe.ValidationError):
 
 class DuplicateBudgetError(frappe.ValidationError):
 	pass
+
+
+class BudgetCheckConflictError(frappe.QueryDeadlockError, frappe.RetryBackgroundJobError):
+	# Frappe v15 and v16 do not set this on QueryDeadlockError
+	http_status_code = 508
+
+
+# A category that does not apply still has hidden actions, which are often Stop by default.
+CATEGORY_ACTION_FIELDS = {
+	"applicable_on_material_request": (
+		"action_if_annual_budget_exceeded_on_mr",
+		"action_if_accumulated_monthly_budget_exceeded_on_mr",
+	),
+	"applicable_on_purchase_order": (
+		"action_if_annual_budget_exceeded_on_po",
+		"action_if_accumulated_monthly_budget_exceeded_on_po",
+	),
+	"applicable_on_booking_actual_expenses": (
+		"action_if_annual_budget_exceeded",
+		"action_if_accumulated_monthly_budget_exceeded",
+	),
+	"applicable_on_cumulative_expense": (
+		"action_if_annual_exceeded_on_cumulative_expense",
+		"action_if_accumulated_monthly_exceeded_on_cumulative_expense",
+	),
+}
 
 
 class Budget(Document):
@@ -56,6 +83,7 @@ class Budget(Document):
 		budget_distribution_total: DF.Currency
 		budget_end_date: DF.Date | None
 		budget_start_date: DF.Date | None
+		commitment_version: DF.Int
 		company: DF.Link
 		cost_center: DF.Link | None
 		distribute_equally: DF.Check
@@ -233,6 +261,15 @@ class Budget(Document):
 		self.allocate_budget()
 		self.budget_distribution_total = sum(flt(row.amount) for row in self.budget_distribution)
 
+	def before_update_after_submit(self):
+		self.keep_commitment_version()
+
+	def before_cancel(self):
+		self.keep_commitment_version()
+
+	def keep_commitment_version(self):
+		self.commitment_version = self.get_doc_before_save().commitment_version
+
 	def on_update(self):
 		self.validate_distribution_totals()
 
@@ -376,6 +413,10 @@ def validate_expense_against_budget(params, expense_amount=0):
 	if not frappe.db.count("Budget", cache=True):
 		return
 
+	# A ledger credit lowers the expense, so allow it even when the budget is already exceeded
+	if flt(params.get("credit")) > flt(params.get("debit")):
+		return
+
 	if not params.fiscal_year:
 		params.fiscal_year = get_fiscal_year(params.get("posting_date"), company=params.get("company"))[0]
 
@@ -486,6 +527,7 @@ def validate_expense_against_budget(params, expense_amount=0):
 
 
 def validate_budget_records(params, budget_records, expense_amount):
+	claim_budgets([budget for budget in budget_records if "Stop" in get_actions(params, budget)])
 	for budget in budget_records:
 		if flt(budget.budget_amount):
 			yearly_action, monthly_action = get_actions(params, budget)
@@ -525,6 +567,37 @@ def validate_budget_records(params, budget_records, expense_amount):
 				)
 
 
+def claim_budgets(budget_rows: list) -> None:
+	if not budget_rows:
+		return
+
+	# A row lock does not refresh the snapshot that the spend queries read, so compare versions.
+	filters = {"name": ("in", {row.name for row in budget_rows})}
+	fields = ["name", "commitment_version"]
+	snapshot = dict(frappe.db.get_values("Budget", filters, fields, order_by="name"))
+	locked = dict(frappe.db.get_values("Budget", filters, fields, order_by="name", for_update=True))
+	changed = [name for name, version in snapshot.items() if locked.get(name) != version]
+	if changed:
+		raise BudgetCheckConflictError(
+			_("Another transaction changed the committed amount of Budget {0}. Please try again.").format(
+				", ".join(changed)
+			)
+		)
+
+	frappe.db.bulk_update(
+		"Budget",
+		{name: {"commitment_version": version + 1} for name, version in locked.items()},
+		update_modified=False,
+	)
+
+
+def has_stop_action(budget) -> bool:
+	return any(
+		budget.get(applicable) and "Stop" in (budget.get(field) for field in action_fields)
+		for applicable, action_fields in CATEGORY_ACTION_FIELDS.items()
+	)
+
+
 def compare_expense_with_budget(params, budget_amount, action_for, action, budget_against, amount=0):
 	params.actual_expense, params.requested_amount, params.ordered_amount = get_actual_expense(params), 0, 0
 	if not amount:
@@ -541,7 +614,7 @@ def compare_expense_with_budget(params, budget_amount, action_for, action, budge
 
 	total_expense = params.actual_expense + amount
 
-	if total_expense > budget_amount:
+	if flt(total_expense - budget_amount, frappe.get_precision("Budget", "budget_amount")) > 0:
 		if params.actual_expense > budget_amount:
 			diff = params.actual_expense - budget_amount
 			_msg = _("{0} Budget for Account {1} against {2} {3} is {4}. It is already exceeded by {5}.")
@@ -612,7 +685,6 @@ def get_expense_breakup(params, currency, budget_against):
 			"docstatus": 1,
 			"material_request_type": "Purchase",
 			"schedule_date": [["between", [from_date, to_date]]],
-			"item_code": params.item_code,
 			"per_ordered": [["<", 100]],
 		}
 	)
@@ -637,7 +709,6 @@ def get_expense_breakup(params, currency, budget_against):
 			"status": [["!=", "Closed"]],
 			"docstatus": 1,
 			"transaction_date": [["between", [from_date, to_date]]],
-			"item_code": params.item_code,
 			"per_billed": [["<", 100]],
 		}
 	)
@@ -675,54 +746,82 @@ def get_actions(params, budget):
 
 
 def get_requested_amount(params):
-	item_code = params.get("item_code")
-	condition = get_other_condition(params, "Material Request")
+	child = frappe.qb.DocType("Material Request Item")
+	parent = frappe.qb.DocType("Material Request")
 
-	data = frappe.db.sql(
-		""" select ifnull((sum(child.stock_qty - child.ordered_qty) * rate), 0) as amount
-		from `tabMaterial Request Item` child, `tabMaterial Request` parent where parent.name = child.parent and
-		child.item_code = %s and parent.docstatus = 1 and child.stock_qty > child.ordered_qty and {} and
-		parent.material_request_type = 'Purchase' and parent.status != 'Stopped'""".format(condition),
-		item_code,
-		as_list=1,
+	data = (
+		frappe.qb.from_(child)
+		.join(parent)
+		.on(parent.name == child.parent)
+		.select(
+			# rate inside the aggregate: Sum(qty * rate) is the correct requested amount and is PG-valid
+			Coalesce(
+				Sum((child.stock_qty - child.ordered_qty) * child.rate / child.conversion_factor), 0
+			).as_("amount")
+		)
+		.where(
+			(parent.docstatus == 1)
+			& (child.stock_qty > child.ordered_qty)
+			& Criterion.all(get_other_condition(params, child, parent, "Material Request"))
+			& (parent.material_request_type == "Purchase")
+			& (parent.status != "Stopped")
+		)
+		.run(as_list=1)
 	)
 
 	return data[0][0] if data else 0
 
 
 def get_ordered_amount(params):
-	item_code = params.get("item_code")
-	condition = get_other_condition(params, "Purchase Order")
+	child = frappe.qb.DocType("Purchase Order Item")
+	parent = frappe.qb.DocType("Purchase Order")
 
-	data = frappe.db.sql(
-		f""" select ifnull(sum(child.amount - child.billed_amt), 0) as amount
-		from `tabPurchase Order Item` child, `tabPurchase Order` parent where
-		parent.name = child.parent and child.item_code = %s and parent.docstatus = 1 and child.amount > child.billed_amt
-		and parent.status != 'Closed' and {condition}""",
-		item_code,
-		as_list=1,
+	conditions = [
+		parent.docstatus == 1,
+		child.amount > child.billed_amt,
+		parent.status != "Closed",
+		child.expense_account == params.expense_account,
+	]
+
+	budget_against_field = params.get("budget_against_field")
+	if budget_against_field and params.get(budget_against_field):
+		conditions.append(child[budget_against_field] == params.get(budget_against_field))
+
+	start_date = frappe.get_cached_value("Fiscal Year", params.from_fiscal_year, "year_start_date")
+	end_date = frappe.get_cached_value("Fiscal Year", params.to_fiscal_year, "year_end_date")
+	conditions.append(parent.transaction_date[str(start_date) : str(end_date)])
+
+	data = (
+		frappe.qb.from_(child)
+		.join(parent)
+		.on(parent.name == child.parent)
+		.select(
+			Coalesce(Sum((child.amount - child.billed_amt) * Coalesce(parent.conversion_rate, 1)), 0).as_(
+				"amount"
+			)
+		)
+		.where(Criterion.all(conditions))
+		.run(as_list=1)
 	)
 
 	return data[0][0] if data else 0
 
 
-def get_other_condition(params, for_doc):
-	condition = f"expense_account = {frappe.db.escape(params.expense_account)}"
+def get_other_condition(params, child, parent, for_doc):
+	conditions = [child.expense_account == params.expense_account]
 	budget_against_field = params.get("budget_against_field")
 
 	if budget_against_field and params.get(budget_against_field):
-		condition += (
-			f" and child.{budget_against_field} = {frappe.db.escape(params.get(budget_against_field))}"
-		)
+		conditions.append(child[budget_against_field] == params.get(budget_against_field))
 
 	date_field = "schedule_date" if for_doc == "Material Request" else "transaction_date"
 
 	start_date = frappe.get_cached_value("Fiscal Year", params.from_fiscal_year, "year_start_date")
 	end_date = frappe.get_cached_value("Fiscal Year", params.to_fiscal_year, "year_end_date")
 
-	condition += f" and parent.{date_field} between {frappe.db.escape(str(start_date))} and {frappe.db.escape(str(end_date))}"
+	conditions.append(parent[date_field][str(start_date) : str(end_date)])
 
-	return condition
+	return conditions
 
 
 def get_actual_expense(params):
@@ -848,8 +947,8 @@ def get_fiscal_year_date_range(from_fiscal_year, to_fiscal_year):
 	return from_year.year_start_date, to_year.year_end_date
 
 
-@frappe.whitelist()
-def revise_budget(budget_name):
+@frappe.whitelist(methods=["POST"])
+def revise_budget(budget_name: str):
 	old_budget = frappe.get_doc("Budget", budget_name)
 
 	if old_budget.docstatus == 1:

@@ -41,6 +41,16 @@ frappe.ui.form.on("Process Statement Of Accounts", {
 							window.location = url;
 						}
 					},
+					error: function (xhr) {
+						// show the server's reason (e.g. permission errors) instead of a blank failure
+						if (xhr.responseJSON && xhr.responseJSON._server_messages) {
+							frappe.msgprint(
+								JSON.parse(JSON.parse(xhr.responseJSON._server_messages)[0]).message
+							);
+						} else {
+							frappe.msgprint(__("Could not download the statement. Please try again."));
+						}
+					},
 				});
 			});
 		}
@@ -144,6 +154,7 @@ frappe.ui.form.on("Process Statement Of Accounts", {
 		if (frm.doc.collection_name) {
 			frappe.call({
 				method: "erpnext.accounts.doctype.process_statement_of_accounts.process_statement_of_accounts.fetch_customers",
+				type: "GET",
 				args: {
 					customer_collection: frm.doc.customer_collection,
 					collection_name: frm.doc.collection_name,
@@ -180,6 +191,7 @@ frappe.ui.form.on("Process Statement Of Accounts Customer", {
 		}
 		frappe.call({
 			method: "erpnext.accounts.doctype.process_statement_of_accounts.process_statement_of_accounts.get_customer_emails",
+			type: "GET",
 			args: {
 				customer_name: row.customer,
 				primary_mandatory: frm.doc.primary_mandatory,

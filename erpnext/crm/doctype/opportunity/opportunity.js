@@ -161,6 +161,7 @@ frappe.ui.form.on("Opportunity", {
 		let company_currency = erpnext.get_currency(frm.doc.company);
 		if (company_currency != frm.doc.currency) {
 			frappe.call({
+				type: "GET",
 				method: "erpnext.setup.utils.get_exchange_rate",
 				args: {
 					from_currency: frm.doc.currency,
@@ -285,7 +286,8 @@ erpnext.crm.Opportunity = class Opportunity extends frappe.ui.form.Controller {
 		}
 
 		if (this.frm.is_new() && this.frm.doc.opportunity_type === undefined) {
-			this.frm.doc.opportunity_type = __("Sales");
+			// set via set_value so the translated_doctype Link stores the name, not its translation
+			this.frm.set_value("opportunity_type", "Sales");
 		}
 		this.setup_queries();
 	}

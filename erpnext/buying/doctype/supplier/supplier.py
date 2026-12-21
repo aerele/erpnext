@@ -9,8 +9,9 @@ from frappe.contacts.address_and_contact import (
 	delete_contact_and_address,
 	load_address_and_contact,
 )
+from frappe.contacts.doctype.address.address import render_address
 from frappe.model.naming import set_name_by_naming_series, set_name_from_naming_options
-from frappe.utils import get_link_to_form
+from frappe.utils import get_link_to_form, getdate, nowdate
 
 from erpnext.accounts.party import (
 	get_dashboard_info,
@@ -21,6 +22,7 @@ from erpnext.controllers.website_list_for_contact import (
 	add_role_for_portal_user,
 	link_portal_users_to_contacts,
 )
+from erpnext.stock.doctype.price_list.price_list import validate_default_price_list_side
 from erpnext.utilities.transaction_base import TransactionBase
 
 
@@ -40,12 +42,14 @@ class Supplier(TransactionBase):
 		from erpnext.buying.doctype.customer_number_at_supplier.customer_number_at_supplier import (
 			CustomerNumberAtSupplier,
 		)
+		from erpnext.stock.doctype.company_restriction.company_restriction import CompanyRestriction
 		from erpnext.utilities.doctype.portal_user.portal_user import PortalUser
 
 		accounts: DF.Table[PartyAccount]
 		alias: DF.Data | None
 		allow_purchase_invoice_creation_without_purchase_order: DF.Check
 		allow_purchase_invoice_creation_without_purchase_receipt: DF.Check
+		allowed_companies: DF.TableMultiSelect[CompanyRestriction]
 		companies: DF.Table[AllowedToTransactWith]
 		country: DF.Link | None
 		customer_numbers: DF.Table[CustomerNumberAtSupplier]
@@ -71,6 +75,7 @@ class Supplier(TransactionBase):
 		primary_address: DF.TextEditor | None
 		release_date: DF.Date | None
 		represents_company: DF.Link | None
+		restrict_to_companies: DF.Check
 		supplier_details: DF.Text | None
 		supplier_group: DF.Link | None
 		supplier_name: DF.Data
@@ -96,6 +101,14 @@ class Supplier(TransactionBase):
 			self.release_date = ""
 		elif self.on_hold and not self.hold_type:
 			self.hold_type = "All"
+
+	def is_blocked_for(self, hold_type: str) -> bool:
+		"""Whether transactions of `hold_type` ("Invoices", "Payments" or "All") are on hold today."""
+		return bool(
+			self.on_hold
+			and self.hold_type in ("All", hold_type)
+			and (not self.release_date or getdate(nowdate()) < getdate(self.release_date))
+		)
 
 	def load_dashboard_info(self):
 		info = get_dashboard_info(self.doctype, self.name)
@@ -148,13 +161,54 @@ class Supplier(TransactionBase):
 				msgprint(_("Series is mandatory"), raise_exception=1)
 
 		validate_party_accounts(self)
+		validate_default_price_list_side(self.default_price_list, "buying")
+		self.validate_supplier_group()
+		if self.has_value_changed("supplier_primary_address"):
+			self.primary_address = render_address(
+				self.supplier_primary_address, check_permissions=not self.flags.ignore_permissions
+			)
 		self.validate_internal_supplier()
+		self.validate_primary_contact_and_address()
 		self.add_role_for_user()
 		self.validate_currency_for_receivable_payable_and_advance_account()
 
+	def validate_supplier_group(self):
+		if not self.supplier_group:
+			return
+
+		if frappe.db.get_value("Supplier Group", self.supplier_group, "is_group"):
+			frappe.throw(
+				_("Cannot select a Group type Supplier Group. Please select a non-group Supplier Group."),
+				title=_("Invalid Supplier Group"),
+			)
+
+	def validate_primary_contact_and_address(self):
+		for fieldname, link_doctype in (
+			("supplier_primary_contact", "Contact"),
+			("supplier_primary_address", "Address"),
+		):
+			name = self.get(fieldname)
+			if not name or not self.has_value_changed(fieldname):
+				continue
+
+			if not frappe.db.exists(
+				"Dynamic Link",
+				{
+					"parenttype": link_doctype,
+					"parent": name,
+					"link_doctype": "Supplier",
+					"link_name": self.name,
+				},
+			):
+				frappe.throw(
+					_("{0} {1} is not linked to Supplier {2}").format(
+						_(link_doctype), frappe.bold(name), frappe.bold(self.name)
+					)
+				)
+
 	@frappe.whitelist()
 	def get_supplier_group_details(self):
-		doc = frappe.get_doc("Supplier Group", self.supplier_group)
+		doc = frappe.get_doc("Supplier Group", self.supplier_group, check_permission="read")
 		self.payment_terms = ""
 		self.accounts = []
 
@@ -171,11 +225,15 @@ class Supplier(TransactionBase):
 		if not self.is_internal_supplier:
 			self.represents_company = ""
 
+		if self.disabled:
+			return
+
 		internal_supplier = frappe.db.get_value(
 			"Supplier",
 			{
 				"is_internal_supplier": 1,
 				"represents_company": self.represents_company,
+				"disabled": 0,
 				"name": ("!=", self.name),
 			},
 			"name",
@@ -237,6 +295,15 @@ class Supplier(TransactionBase):
 def get_supplier_primary(doctype, txt, searchfield, start, page_len, filters):
 	supplier = filters.get("supplier")
 	type = filters.get("type")
+
+	# `type` is caller-supplied and reaches qb.DocType(), so any doctype could be joined to Dynamic
+	# Link. The two pickers that call this send only these two values.
+	if type not in ("Contact", "Address"):
+		frappe.throw(_("Invalid type"), frappe.PermissionError)
+
+	# authorise the party, not Contact/Address: the `if_owner` row on Address would empty the picker rather than error
+	frappe.has_permission("Supplier", doc=supplier, throw=True)
+
 	type_doctype = frappe.qb.DocType(type)
 	dynamic_link = frappe.qb.DocType("Dynamic Link")
 

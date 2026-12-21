@@ -5,8 +5,9 @@
 import frappe
 from frappe import _, msgprint, qb, scrub
 from frappe.contacts.doctype.address.address import get_company_address, get_default_address
-from frappe.core.doctype.user_permission.user_permission import get_permitted_documents
+from frappe.core.doctype.user_permission.user_permission import get_user_permissions
 from frappe.model.utils import get_fetch_values
+from frappe.permissions import get_allowed_docs_for_doctype
 from frappe.query_builder.functions import Abs, Date, Sum
 from frappe.utils import (
 	add_days,
@@ -25,6 +26,7 @@ import erpnext
 from erpnext import get_company_currency
 from erpnext.accounts.utils import get_fiscal_year
 from erpnext.exceptions import InvalidAccountCurrency, PartyDisabled, PartyFrozen
+from erpnext.stock.doctype.price_list.price_list import is_price_list_enabled
 from erpnext.utilities.regional import temporary_flag
 
 try:
@@ -130,6 +132,7 @@ def _get_party_details(
 	shipping_address=None,
 	dispatch_address=None,
 	pos_profile=None,
+	contact_person=None,
 ):
 	party_details = frappe._dict(
 		set_account_and_due_date(party, account, party_type, company, posting_date, bill_date, doctype)
@@ -140,6 +143,7 @@ def _get_party_details(
 	if not ignore_permissions:
 		ptype = "select" if frappe.only_has_select_perm(party_type) else "read"
 		frappe.has_permission(party_type, ptype, party, throw=True)
+		validate_party_company(party_type, party.name, company)
 
 	currency = party.get("default_currency") or currency or get_company_currency(company)
 
@@ -155,9 +159,9 @@ def _get_party_details(
 		dispatch_address,
 		ignore_permissions=ignore_permissions,
 	)
-	set_contact_details(party_details, party, party_type)
+	set_contact_details(party_details, party, party_type, contact_person)
 	set_other_values(party_details, party, party_type)
-	set_price_list(party_details, party, party_type, price_list, pos_profile)
+	set_price_list(party_details, party, party_type, price_list, pos_profile, doctype)
 
 	tax_template = set_taxes(
 		party.name,
@@ -195,6 +199,17 @@ def _get_party_details(
 		party_details["tax_category"] = frappe.get_value("POS Profile", pos_profile, "tax_category")
 
 	return party_details
+
+
+def validate_party_company(party_type, party, company):
+	if not company or party_type not in ("Customer", "Supplier"):
+		return
+
+	from erpnext.stock.doctype.company_restriction.company_restriction import (
+		validate_masters_for_company,
+	)
+
+	validate_masters_for_company(party_type, [party], company)
 
 
 def set_address_details(
@@ -275,7 +290,11 @@ def set_address_details(
 				billing_address=party_details.company_address,
 				billing_address_display=(
 					party_details.company_address_display
-					or render_address(party_details.company_address, check_permissions=False)
+					or render_address(
+						party_details.company_address,
+						check_permissions=not ignore_permissions
+						and not is_company_address(party_details.company_address, company),
+					)
 				),
 				**get_fetch_values(doctype, "billing_address", party_details.company_address),
 			)
@@ -346,8 +365,8 @@ def complete_contact_details(party_details):
 	party_details.update(contact_details)
 
 
-def set_contact_details(party_details, party, party_type):
-	party_details.contact_person = get_default_contact(party_type, party.name)
+def set_contact_details(party_details, party, party_type, contact_person=None):
+	party_details.contact_person = contact_person or get_default_contact(party_type, party.name)
 	complete_contact_details(party_details)
 
 
@@ -370,31 +389,63 @@ def set_other_values(party_details, party, party_type):
 
 
 def get_default_price_list(party):
-	"""Return default price list for party (Document object)"""
-	if party.get("default_price_list"):
-		return party.default_price_list
+	"""Return the first enabled default price list for party (Document object)"""
+	price_list = party.get("default_price_list")
+	if is_price_list_enabled(price_list):
+		return price_list
 
-	if party.doctype == "Customer":
-		return frappe.get_cached_value("Customer Group", party.customer_group, "default_price_list")
+	if party.doctype != "Customer":
+		return
+
+	price_list = frappe.get_cached_value("Customer Group", party.customer_group, "default_price_list")
+	if is_price_list_enabled(price_list):
+		return price_list
 
 
-def set_price_list(party_details, party, party_type, given_price_list, pos=None):
+def get_permitted_price_lists(doctype=None):
+	permissions = sorted(
+		get_user_permissions().get("Price List", []), key=lambda p: p.get("is_default"), reverse=True
+	)
+
+	# a permission applicable for another doctype doesn't restrict this transaction
+	return get_allowed_docs_for_doctype(permissions, doctype)
+
+
+def get_usable_price_list(price_lists, party_doctype):
+	transaction_side = "selling" if party_doctype == "Customer" else "buying"
+
+	for price_list in price_lists:
+		details = frappe.get_cached_value(
+			"Price List", price_list, ["enabled", transaction_side], as_dict=True
+		)
+		if details.enabled and details[transaction_side]:
+			return price_list
+
+
+def set_price_list(party_details, party, party_type, given_price_list, pos=None, doctype=None):
 	# price list
-	price_list = get_permitted_documents("Price List")
+	permitted_price_lists = get_permitted_price_lists(doctype)
 
 	# if there is only one permitted document based on user permissions, set it
-	if price_list and len(price_list) == 1:
-		price_list = price_list[0]
+	if len(permitted_price_lists) == 1:
+		price_list = get_usable_price_list(permitted_price_lists, party.doctype)
 	elif pos and party_type == "Customer":
 		customer_price_list = frappe.get_value("Customer", party.name, "default_price_list")
 
-		if customer_price_list:
+		if is_price_list_enabled(customer_price_list):
 			price_list = customer_price_list
 		else:
 			pos_price_list = frappe.get_value("POS Profile", pos, "selling_price_list")
 			price_list = pos_price_list or given_price_list
 	else:
 		price_list = get_default_price_list(party) or given_price_list
+
+		# don't set a price list the user has no permission for, the transaction can't be saved with it
+		if price_list and permitted_price_lists and price_list not in permitted_price_lists:
+			price_list = get_usable_price_list(permitted_price_lists, party.doctype)
+
+	if price_list and not is_price_list_enabled(price_list):
+		price_list = None
 
 	if price_list:
 		party_details.price_list_currency = frappe.db.get_value(
@@ -423,22 +474,32 @@ def set_account_and_due_date(party, account, party_type, company, posting_date, 
 
 
 @frappe.whitelist()
-def get_party_account(party_type, party=None, company=None, include_advance=False):
+def get_party_account(
+	party_type: str, party: str | None = None, company: str | None = None, include_advance: bool = False
+):
 	"""Returns the account for the given `party`.
 	Will first search in party (Customer / Supplier) record, if not found,
 	will search in group (Customer Group / Supplier Group),
 	finally will return default."""
 
-	def account_perm_check(account):
-		ptype = "select" if frappe.only_has_select_perm("Account") else "read"
-		if frappe.has_permission("Account", ptype, account):
-			return
+	account = find_party_account(party_type, party, company)
+	if account:
+		check_account_permission(account)
 
-		# Using custom message to prevent data leak in case of `apply_strict_permission` is enabled.
-		frappe.throw(
-			_("User don't have permissions to select/read this account."), exc=frappe.PermissionError
-		)
+	if include_advance and party and party_type in ["Customer", "Supplier", "Student"]:
+		advance_account = get_party_advance_account(party_type, party, company)
 
+		if advance_account:
+			check_account_permission(advance_account)
+			return [account, advance_account]
+
+		return [account]
+
+	return account
+
+
+def find_party_account(party_type, party, company):
+	"""Resolve the account after the caller has authorized access to the party."""
 	if not party_type:
 		frappe.throw(_("Party Type is mandatory"))
 	if not company:
@@ -451,18 +512,12 @@ def get_party_account(party_type, party=None, company=None, include_advance=Fals
 
 		account = frappe.get_cached_value("Company", company, default_account_name)
 	else:
-		account = frappe.db.get_value(
-			"Party Account", {"parenttype": party_type, "parent": party, "company": company}, "account"
-		)
+		account = get_party_account_from_settings(party_type, party, company)
 
 		if not account and party_type in ["Customer", "Supplier"]:
 			party_group_doctype = "Customer Group" if party_type == "Customer" else "Supplier Group"
 			group = frappe.get_cached_value(party_type, party, scrub(party_group_doctype))
-			account = frappe.db.get_value(
-				"Party Account",
-				{"parenttype": party_group_doctype, "parent": group, "company": company},
-				"account",
-			)
+			account = get_party_account_from_settings(party_group_doctype, group, company)
 
 		if not account and party_type in ["Customer", "Supplier"]:
 			default_account_name = (
@@ -483,36 +538,25 @@ def get_party_account(party_type, party=None, company=None, include_advance=Fals
 			default_account_name = "default_" + account_type.lower() + "_account"
 			account = frappe.get_cached_value("Company", company, default_account_name)
 
-	if account:
-		account_perm_check(account)
-
-	if include_advance and party and party_type in ["Customer", "Supplier", "Student"]:
-		advance_account = get_party_advance_account(party_type, party, company)
-
-		if advance_account:
-			account_perm_check(advance_account)
-			return [account, advance_account]
-
-		return [account]
-
 	return account
 
 
+def check_account_permission(account):
+	ptype = "select" if frappe.only_has_select_perm("Account") else "read"
+	if frappe.has_permission("Account", ptype, account):
+		return
+
+	# Using custom message to prevent data leak in case of `apply_strict_permission` is enabled.
+	frappe.throw(_("User don't have permissions to select/read this account."), exc=frappe.PermissionError)
+
+
 def get_party_advance_account(party_type, party, company):
-	account = frappe.db.get_value(
-		"Party Account",
-		{"parenttype": party_type, "parent": party, "company": company},
-		"advance_account",
-	)
+	account = get_party_account_from_settings(party_type, party, company, "advance_account")
 
 	if not account:
 		party_group_doctype = "Customer Group" if party_type == "Customer" else "Supplier Group"
 		group = frappe.get_cached_value(party_type, party, scrub(party_group_doctype))
-		account = frappe.db.get_value(
-			"Party Account",
-			{"parenttype": party_group_doctype, "parent": group, "company": company},
-			"advance_account",
-		)
+		account = get_party_account_from_settings(party_group_doctype, group, company, "advance_account")
 
 	if not account:
 		account_name = (
@@ -523,9 +567,26 @@ def get_party_advance_account(party_type, party, company):
 	return account
 
 
+def get_party_account_from_settings(party_type, party, company, fieldname="account"):
+	cache = frappe.db.value_cache[party_type]
+	account_cache = frappe.db.value_cache["Party Account"]
+	cache_key = ("party_account", party_type, party, company)
+	# Parent saves and direct child updates must both invalidate the account mapping.
+	if cache_key not in cache or cache[cache_key] is not account_cache.get(cache_key):
+		cache[cache_key] = account_cache[cache_key] = frappe.db.get_values(
+			"Party Account",
+			{"parenttype": party_type, "parent": party, "company": company},
+			["account", "advance_account"],
+			as_dict=True,
+			limit=1,
+		)
+
+	return cache[cache_key][0].get(fieldname) if cache[cache_key] else None
+
+
 def get_party_account_currency(party_type, party, company):
 	def generator():
-		party_account = get_party_account(party_type, party, company)
+		party_account = find_party_account(party_type, party, company)
 		return frappe.get_cached_value("Account", party_account, "account_currency")
 
 	return frappe.local_cache("party_account_currency", (party_type, party, company), generator)
@@ -601,19 +662,9 @@ def validate_party_gle_currency(party_type, party, company, party_account_curren
 
 
 def validate_party_accounts(doc):
-	from erpnext.controllers.accounts_controller import validate_account_head
-
-	companies = []
+	validate_party_account_rows(doc, "Customer" if doc.doctype == "Customer Group" else doc.doctype)
 
 	for account in doc.get("accounts"):
-		if account.company in companies:
-			frappe.throw(
-				_("There can only be 1 Account per Company in {0} {1}").format(doc.doctype, doc.name),
-				DuplicatePartyAccountError,
-			)
-		else:
-			companies.append(account.company)
-
 		party_account_currency = frappe.get_cached_value("Account", account.account, "account_currency")
 		if frappe.db.get_default("Company"):
 			company_default_currency = frappe.get_cached_value(
@@ -635,12 +686,44 @@ def validate_party_accounts(doc):
 					)
 				)
 
-		# validate if account is mapped for same company
-		if account.account:
-			validate_account_head(account.idx, account.account, account.company, _("Debtor/Creditor"))
-		if account.advance_account:
-			validate_account_head(
-				account.idx, account.advance_account, account.company, _("Debtor/Creditor Advance")
+
+def validate_party_account_rows(doc, party_type):
+	from erpnext.controllers.accounts_controller import validate_account_head
+
+	companies = set()
+	for row in doc.get("accounts"):
+		if row.company in companies:
+			frappe.throw(
+				_("There can only be 1 Account per Company in {0} {1}").format(doc.doctype, doc.name),
+				DuplicatePartyAccountError,
+			)
+		companies.add(row.company)
+
+		for account, context in (
+			(row.account, _("Debtor/Creditor")),
+			(row.advance_account, _("Debtor/Creditor Advance")),
+		):
+			if not account:
+				continue
+			validate_account_head(row.idx, account, row.company, context)
+			if frappe.get_cached_value("Account", account, "disabled"):
+				frappe.throw(
+					_("Row {0}: Account {1} is disabled").format(row.idx, frappe.bold(account)),
+					title=_("Invalid Account"),
+				)
+
+		validate_party_account_type(party_type, row)
+
+
+def validate_party_account_type(party_type, row):
+	account_type = erpnext.get_party_account_type(party_type)
+	for account in (row.account, row.advance_account):
+		if account and frappe.get_cached_value("Account", account, "account_type") != account_type:
+			frappe.throw(
+				_("Row {0}: Account {1} must be a {2} account").format(
+					row.idx, frappe.bold(account), _(account_type)
+				),
+				title=_("Invalid Account"),
 			)
 
 
@@ -663,9 +746,6 @@ def get_due_date(posting_date, party_type, party, company=None, bill_date=None, 
 					due_date = get_due_date_from_template(template_name, posting_date, bill_date).strftime(
 						"%Y-%m-%d"
 					)
-	# If due date is calculated from bill_date, check this condition
-	if getdate(due_date) < getdate(posting_date):
-		due_date = posting_date
 	return due_date
 
 
@@ -713,7 +793,7 @@ def validate_due_date_with_template(posting_date, due_date, bill_date, template_
 	if not default_due_date:
 		return
 
-	if getdate(default_due_date) != getdate(posting_date) and getdate(due_date) > getdate(default_due_date):
+	if getdate(due_date) > getdate(default_due_date):
 		if frappe.get_single_value("Accounts Settings", "credit_controller") in frappe.get_roles():
 			party_type = "supplier" if doctype == "Purchase Invoice" else "customer"
 
@@ -727,7 +807,17 @@ def validate_due_date_with_template(posting_date, due_date, bill_date, template_
 
 
 @frappe.whitelist()
-def get_address_tax_category(tax_category=None, billing_address=None, shipping_address=None):
+def get_address_tax_category(
+	tax_category=None,
+	billing_address=None,
+	shipping_address=None,
+	party_type=None,
+	party=None,
+	pos_profile=None,
+):
+	if party and not tax_category:
+		tax_category = get_party_tax_category(party_type, party, pos_profile)
+
 	addr_tax_category_from = frappe.get_single_value(
 		"Accounts Settings", "determine_address_tax_category_from"
 	)
@@ -739,6 +829,18 @@ def get_address_tax_category(tax_category=None, billing_address=None, shipping_a
 			tax_category = frappe.db.get_value("Address", billing_address, "tax_category") or tax_category
 
 	return cstr(tax_category)
+
+
+def get_party_tax_category(party_type, party, pos_profile=None):
+	tax_category = None
+	if party_type in ("Customer", "Supplier"):
+		frappe.has_permission(party_type, "select", party, throw=True)
+		tax_category = frappe.db.get_value(party_type, party, "tax_category")
+
+	if not tax_category and pos_profile:
+		tax_category = frappe.db.get_value("POS Profile", pos_profile, "tax_category")
+
+	return tax_category
 
 
 @frappe.whitelist()
@@ -754,7 +856,7 @@ def set_taxes(
 	shipping_address=None,
 	use_for_shopping_cart=None,
 ):
-	from erpnext.accounts.doctype.tax_rule.tax_rule import get_party_details, get_tax_template
+	from erpnext.accounts.doctype.tax_rule.tax_rule import get_tax_rule_party_details, get_tax_template
 
 	args = {frappe.scrub(party_type): party, "company": company}
 
@@ -769,12 +871,12 @@ def set_taxes(
 
 	if billing_address or shipping_address:
 		args.update(
-			get_party_details(
+			get_tax_rule_party_details(
 				party, party_type, {"billing_address": billing_address, "shipping_address": shipping_address}
 			)
 		)
 	else:
-		args.update(get_party_details(party, party_type))
+		args.update(get_tax_rule_party_details(party, party_type))
 
 	if party_type in ("Customer", "Lead", "Prospect", "CRM Deal"):
 		args.update({"tax_type": "Sales"})
@@ -843,6 +945,13 @@ def validate_account_party_type(self):
 	if self.is_cancelled:
 		return
 
+	if (
+		not self.flags.from_reversal
+		and self.party_type
+		and not frappe.db.exists("Party Type", self.party_type)
+	):
+		frappe.throw(_("{0} is not a valid Party Type").format(self.party_type))
+
 	if self.party_type and self.party:
 		account_type = frappe.get_cached_value("Account", self.account, "account_type")
 		if account_type and (account_type not in ["Receivable", "Payable", "Equity"]):
@@ -855,7 +964,8 @@ def validate_account_party_type(self):
 
 def get_dashboard_info(party_type, party, loyalty_program=None):
 	doctype = "Sales Invoice" if party_type == "Customer" else "Purchase Invoice"
-	if not frappe.has_permission(doctype, "read"):
+	# totals cover all of the party's invoices, so a shared invoice is not enough
+	if not frappe.has_permission(doctype, "read", ignore_share_permissions=True):
 		return None
 
 	current_fiscal_year = get_fiscal_year(nowdate(), as_dict=True)
@@ -1097,7 +1207,16 @@ def add_party_account(party_type, party, company, account):
 
 
 def render_address(address, check_permissions=True):
+	# nosemgrep: frappe-semgrep-rules.rules.security.frappe-codeinjection-eval -- calls a local function
 	return frappe.call(_render_address, address, check_permissions=check_permissions)
+
+
+def is_company_address(address, company):
+	# the company's own addresses render without Address read, as in frappe's get_company_address
+	return bool(company) and frappe.db.exists(
+		"Dynamic Link",
+		{"parenttype": "Address", "parent": address, "link_doctype": "Company", "link_name": company},
+	)
 
 
 def validate_party_currency_before_merging(party_type, old_party, new_party):
