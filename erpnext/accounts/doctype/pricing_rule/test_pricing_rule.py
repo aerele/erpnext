@@ -792,6 +792,21 @@ class TestPricingRule(ERPNextTestSuite):
 		item = si.items[0]
 		self.assertEqual(item.rate, 900)
 
+	def test_sales_invoice_pricing_rule_uses_current_total_qty(self):
+		make_pricing_rule(selling=1, condition="total_qty >= 3", discount_percentage=10)
+
+		# Like a REST client, supply item quantities without updating the calculated header.
+		invoice = create_sales_invoice(qty=3, do_not_submit=True)
+		self.assertEqual(invoice.grand_total, 270)
+
+		for qty, discount, total in ((2, 0, 200), (3, 10, 270)):
+			invoice.reload()
+			invoice.items[0].qty = qty
+			invoice.save()
+			self.assertEqual(invoice.total_qty, qty)
+			self.assertEqual(invoice.items[0].discount_percentage, discount)
+			self.assertEqual(invoice.grand_total, total)
+
 	def test_multiple_pricing_rules(self):
 		make_pricing_rule(
 			discount_percentage=20,

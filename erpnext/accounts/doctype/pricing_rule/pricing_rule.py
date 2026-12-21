@@ -45,6 +45,7 @@ PRICING_ROW_FIELDS = (
 )
 
 PRICING_PARENT_FIELDS = (
+	"total_qty",
 	"company",
 	"currency",
 	"coupon_code",

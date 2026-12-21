@@ -1300,6 +1300,10 @@ class AccountsController(TransactionBase):
 		from erpnext.stock.doctype.serial_no.serial_no import get_serial_nos
 
 		if hasattr(self, "items"):
+			# Item pricing conditions run before the invoice totals are calculated.
+			if self.doctype == "Sales Invoice":
+				self.total_qty = sum(flt(row.qty) for row in self.get("items"))
+
 			parent_dict = {}
 			for fieldname in self.meta.get_valid_columns():
 				parent_dict[fieldname] = self.get(fieldname)
