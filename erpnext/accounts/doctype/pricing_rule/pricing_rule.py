@@ -448,9 +448,16 @@ def get_pricing_rule_for_item(args, doc=None, for_validate=False):
 
 	update_args_for_pricing_rule(args)
 
+	# A quantity change on any row can affect a rule on another row.
+	invoice_qty_changed = (
+		doc
+		and doc.doctype == "Sales Invoice"
+		and doc.get_doc_before_save()
+		and doc.has_value_changed("total_qty")
+	)
 	pricing_rules = (
 		get_applied_pricing_rules(args.get("pricing_rules"))
-		if for_validate and args.get("pricing_rules")
+		if for_validate and args.get("pricing_rules") and not invoice_qty_changed
 		else get_pricing_rules(args, doc)
 	)
 
