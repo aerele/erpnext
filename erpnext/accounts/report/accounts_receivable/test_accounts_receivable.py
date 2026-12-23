@@ -1617,6 +1617,55 @@ class TestAccountsReceivable(ERPNextTestSuite, AccountsTestMixin):
 			expected_data, [row.invoiced, row.outstanding, row.remaining_balance, row.future_amount]
 		)
 
+	def test_party_account_filter_shows_future_payments_and_terms_in_account_currency(self):
+		self.customer = (
+			frappe.get_doc(
+				{
+					"doctype": "Customer",
+					"customer_name": "Account Currency Customer",
+					"default_currency": "USD",
+				}
+			)
+			.insert()
+			.name
+		)
+		si = self.create_sales_invoice(do_not_submit=True)
+		si.posting_date = add_days(today(), -1)
+		si.currency = "USD"
+		si.conversion_rate = 80
+		si.debit_to = self.debtors_usd
+		si.save().submit()
+
+		pe = get_payment_entry(si.doctype, si.name)
+		pe.posting_date = add_days(today(), 1)
+		pe.source_exchange_rate = 80
+		pe.paid_amount = 25
+		pe.received_amount = 2000
+		pe.references = pe.references[:1]
+		pe.references[0].allocated_amount = 25
+		pe.save().submit()
+
+		filters = {
+			"company": self.company,
+			"report_date": today(),
+			"range": "30, 60, 90, 120",
+			"party_type": "Customer",
+			"party": [self.customer],
+		}
+		in_usd = ([100.0, 25.0, 75.0], [30.0, 50.0, 20.0])
+		in_company_currency = ([8000.0, 2000.0, 6000.0], [2400.0, 4000.0, 1600.0])
+		for currency_filter, (future_payment, terms) in (
+			({"party_account": self.debtors_usd}, in_usd),
+			({"in_party_currency": 1}, in_usd),
+			({}, in_company_currency),
+		):
+			with self.subTest(currency_filter=currency_filter):
+				row = execute({**filters, **currency_filter, "show_future_payments": 1})[1][0]
+				self.assertEqual([row.outstanding, row.future_amount, row.remaining_balance], future_payment)
+
+				rows = execute({**filters, **currency_filter, "based_on_payment_terms": 1})[1]
+				self.assertEqual([row.invoiced for row in rows], terms)
+
 	def test_payment_terms_with_advance_on_foreign_currency(self):
 		from erpnext.accounts.doctype.payment_entry.test_payment_entry import create_payment_entry
 
