@@ -36,7 +36,7 @@ from erpnext.accounts.utils import (
 #  6. Configurable Ageing Groups (0-30, 30-60 etc) can be set via filters
 #  7. For overpayment against an invoice with payment terms, there will be an additional row
 #  8. Invoice details like Sales Persons, Delivery Notes are also fetched comma separated
-#  9. Report amounts are in party currency if in_party_currency is selected, otherwise company currency
+#  9. Report amounts are in party currency if in_party_currency or party_account is selected, otherwise company currency
 # 10. This report is based on Payment Ledger Entries
 
 
@@ -102,6 +102,11 @@ class ReceivablePayableReport:
 			self.previous_party = ""
 			self.total_row_map = {}
 			self.skip_total_row = 1
+
+		# a party account has a single currency, so filtering on it also shows amounts in account currency
+		self.in_account_currency = bool(
+			self.filters.get("in_party_currency") or self.filters.get("party_account")
+		)
 
 		if self.filters.get("in_party_currency"):
 			if self.filters.get("party") and len(self.filters.get("party")) == 1:
@@ -302,7 +307,7 @@ class ReceivablePayableReport:
 		if not row:
 			return
 
-		if self.filters.get("in_party_currency") or self.filters.get("party_account"):
+		if self.in_account_currency:
 			amount = ple.amount_in_account_currency
 		else:
 			amount = ple.amount
@@ -523,7 +528,7 @@ class ReceivablePayableReport:
 			# customer / supplier name
 			row.update(self.get_party_details(row.party) or {})
 
-		if self.filters.get("in_party_currency") or self.filters.get("party_account"):
+		if self.in_account_currency:
 			row.currency = row.account_currency
 		else:
 			row.currency = self.company_currency
@@ -595,11 +600,7 @@ class ReceivablePayableReport:
 	def get_advance_in_report_currency(self, invoice, company_currency):
 		"""The invoice's total advance is in the party account currency."""
 		advance = flt(invoice.total_advance)
-		if (
-			self.filters.get("in_party_currency")
-			or self.filters.get("party_account")
-			or invoice.party_account_currency == company_currency
-		):
+		if self.in_account_currency or invoice.party_account_currency == company_currency:
 			return advance
 
 		return advance * flt(invoice.conversion_rate)
@@ -608,16 +609,16 @@ class ReceivablePayableReport:
 		invoiced = d.base_payment_amount
 		paid_amount = d.base_paid_amount
 
-		in_party_currency = self.filters.get("in_party_currency")
+		in_account_currency = self.in_account_currency
 		# company, billing, and party account currencies are the same
 		if company_currency == d.currency and company_currency == d.party_account_currency:
-			in_party_currency = False
+			in_account_currency = False
 
-		# When filtered by party currency and the billing currency not matches the party account currency
-		if in_party_currency and d.currency != d.party_account_currency:
-			in_party_currency = False
+		# When shown in account currency and the billing currency not matches the party account currency
+		if in_account_currency and d.currency != d.party_account_currency:
+			in_account_currency = False
 
-		if in_party_currency:
+		if in_account_currency:
 			invoiced = d.payment_amount
 			paid_amount = d.paid_amount
 
@@ -793,7 +794,7 @@ class ReceivablePayableReport:
 		row.remaining_balance = row.outstanding - row.future_amount - row.draft_payment_amount
 
 	def allocate_payments(self, payments, balance):
-		amount_field = "future_amount" if self.filters.in_party_currency else "future_amount_in_base_currency"
+		amount_field = "future_amount" if self.in_account_currency else "future_amount_in_base_currency"
 		allocated = 0.0
 		references = []
 		for payment in payments:
