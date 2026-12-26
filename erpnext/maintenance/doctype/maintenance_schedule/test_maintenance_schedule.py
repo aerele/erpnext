@@ -3,7 +3,7 @@
 
 import frappe
 from frappe.utils import format_date
-from frappe.utils.data import add_days, formatdate, getdate, today
+from frappe.utils.data import add_days, date_diff, formatdate, getdate, today
 
 from erpnext.maintenance.doctype.maintenance_schedule.maintenance_schedule import (
 	get_serial_no_query,
@@ -362,6 +362,23 @@ class TestMaintenanceSchedule(ERPNextTestSuite):
 		)
 
 		self.assertEqual(s_id, pending.name)
+
+	def test_visits_are_spread_over_the_whole_period(self):
+		frappe.db.set_value("Company", "_Test Company", "default_holiday_list", None)
+
+		for days, no_of_visits, expected_days in (
+			(19, 10, [2, 4, 6, 8, 10, 11, 13, 15, 17, 19]),
+			(364, 12, [30, 61, 91, 121, 152, 182, 212, 243, 273, 303, 334, 364]),
+			(5, 5, [1, 2, 3, 4, 5]),
+		):
+			with self.subTest(days=days, no_of_visits=no_of_visits):
+				ms = make_maintenance_schedule(
+					periodicity="Random", end_date=add_days(today(), days), no_of_visits=no_of_visits
+				)
+
+				self.assertEqual(
+					[date_diff(row.scheduled_date, today()) for row in ms.schedules], expected_days
+				)
 
 	def test_visits_cannot_exceed_days_in_range(self):
 		self.assertRaises(
