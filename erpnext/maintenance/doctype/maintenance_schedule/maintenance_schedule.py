@@ -174,27 +174,20 @@ class MaintenanceSchedule(TransactionBase):
 
 	def create_schedule_list(self, start_date, end_date, no_of_visit, sales_person):
 		schedule_list = []
-		start_date_copy = start_date
-		date_diff = (getdate(end_date) - getdate(start_date)).days
-		add_by = date_diff / no_of_visit
+		total_days = date_diff(end_date, start_date)
 		holidays = self.get_holidays(sales_person)
 
-		for _visit in range(cint(no_of_visit)):
-			if getdate(start_date_copy) < getdate(end_date):
-				start_date_copy = add_days(start_date_copy, add_by)
-				if len(schedule_list) < no_of_visit:
-					schedule_date = self.validate_schedule_date_for_holiday_list(
-						getdate(start_date_copy), holidays, start_date
+		for visit in range(1, cint(no_of_visit) + 1):
+			# count from the start date, so that part days do not add up over the visits
+			visit_date = getdate(add_days(start_date, round(total_days * visit / no_of_visit)))
+			schedule_date = self.validate_schedule_date_for_holiday_list(visit_date, holidays, start_date)
+			if schedule_date > getdate(end_date):
+				throw(
+					_("Every day from {0} to {1} is a holiday for Sales Person {2}.").format(
+						formatdate(start_date), formatdate(end_date), sales_person
 					)
-					if schedule_date > getdate(end_date):
-						if schedule_date != getdate(start_date_copy):
-							throw(
-								_("Every day from {0} to {1} is a holiday for Sales Person {2}.").format(
-									formatdate(start_date), formatdate(end_date), sales_person
-								)
-							)
-						schedule_date = getdate(end_date)
-					schedule_list.append(schedule_date)
+				)
+			schedule_list.append(schedule_date)
 
 		return schedule_list
 
