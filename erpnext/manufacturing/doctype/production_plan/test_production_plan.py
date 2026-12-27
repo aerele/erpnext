@@ -3284,6 +3284,65 @@ class TestProductionPlan(ERPNextTestSuite):
 		)
 		self.assertEqual([row.item_code for row in plan.po_items], ["Subassembly Item 1"])
 
+	def test_plan_keeps_item_sequence_of_sales_order(self):
+		so = make_sales_order(
+			item_list=[
+				{"item_code": item_code, "qty": qty, "rate": 100}
+				for qty in (1, 2)
+				for item_code in ("Test Production Item 1", "Subassembly Item 1")
+			],
+			do_not_submit=True,
+		)
+		self.reverse_row_names(so)
+		so.submit()
+
+		plan = create_production_plan(
+			sales_order=so, get_items_from="Sales Order", do_not_save=True, skip_getting_mr_items=True
+		)
+		self.assertEqual([row.sales_order_item for row in plan.po_items], [row.name for row in so.items])
+
+	def test_plan_keeps_item_sequence_of_product_bundles(self):
+		bundle_item, _components = make_manufactured_bundle("_Test PP Bundle Sequence")
+		so = make_sales_order(
+			item_list=[{"item_code": bundle_item, "qty": qty, "rate": 100} for qty in (1, 2, 3)],
+			do_not_submit=True,
+		)
+		self.reverse_row_names(so)
+		so.submit()
+
+		plan = make_plan_from_sales_orders([so])
+		packed_items = [
+			packed_item.name
+			for row in so.items
+			for packed_item in so.packed_items
+			if packed_item.parent_detail_docname == row.name
+		]
+		self.assertEqual([row.sales_order_packed_item for row in plan.po_items], packed_items)
+
+	def test_plan_keeps_item_sequence_of_material_request(self):
+		from erpnext.stock.doctype.material_request.test_material_request import make_material_request
+
+		mr = make_material_request(
+			item_code="Test Production Item 1", material_request_type="Manufacture", do_not_submit=True
+		)
+		for qty in (2, 3):
+			mr.append("items", {**mr.items[0].as_dict(no_default_fields=True), "qty": qty})
+		mr.save()
+		self.reverse_row_names(mr)
+		mr.submit()
+
+		plan = frappe.new_doc("Production Plan", company=mr.company, get_items_from="Material Request")
+		plan.append("material_requests", {"material_request": mr.name})
+		plan.get_items()
+		self.assertEqual([row.material_request_item for row in plan.po_items], [row.name for row in mr.items])
+
+	def reverse_row_names(self, doc):
+		"""Reorder the rows so that their sequence is the opposite of their name order."""
+		doc.items.sort(key=lambda row: row.name, reverse=True)
+		for idx, row in enumerate(doc.items, start=1):
+			row.idx = idx
+		doc.save()
+
 	@ERPNextTestSuite.change_settings("Stock Settings", {"enable_stock_reservation": 1})
 	def test_reserved_work_order_output_is_not_counted_twice(self):
 		sales_order = self.make_sales_order_with_reserved_work_order_output(
