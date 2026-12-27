@@ -169,6 +169,7 @@ class SalesOrderSourcingService:
 			.select(*_so_item_columns(so_item))
 			.distinct()
 			.where(_so_items_filter(so_item, so_list))
+			.orderby(so_item.parent, so_item.idx)
 		)
 		if self.doc.item_code and frappe.db.exists("Item", self.doc.item_code):
 			items_query = items_query.where(so_item.item_code == self.doc.item_code)
@@ -190,6 +191,7 @@ class SalesOrderSourcingService:
 			.select(*_so_packed_columns(so_item, pi))
 			.distinct()
 			.where(_so_packed_filter(bom, so_item, pi, so_list))
+			.orderby(pi.parent, so_item.idx, pi.idx)
 		)
 		if self.doc.item_code:
 			query = query.where(so_item.item_code == self.doc.item_code)
@@ -218,6 +220,7 @@ class SalesOrderSourcingService:
 			.select(*_mr_item_columns(mr_item))
 			.distinct()
 			.where(_mr_items_filter(bom, mr_item, mr_list))
+			.orderby(mr_item.parent, mr_item.idx)
 		)
 		if self.doc.item_code:
 			query = query.where(mr_item.item_code == self.doc.item_code)
@@ -330,6 +333,7 @@ def _so_item_columns(so_item):
 		so_item.description,
 		so_item.name,
 		so_item.bom_no,
+		so_item.idx,
 	]
 
 
@@ -395,6 +399,8 @@ def _so_packed_columns(so_item, pi):
 		pi.parent_item,
 		pi.description,
 		so_item.name,
+		so_item.idx.as_("so_item_idx"),
+		pi.idx,
 	]
 
 
@@ -515,6 +521,7 @@ def _mr_item_columns(mr_item):
 		(mr_item.stock_qty - mr_item.ordered_qty).as_("pending_qty"),
 		mr_item.stock_qty,
 		IfNull(_mr_item_planned_qty_query(mr_item), 0).as_("planned_qty"),
+		mr_item.idx,
 	]
 
 
