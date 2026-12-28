@@ -22,11 +22,12 @@ from frappe.utils.data import (
 	nowdate,
 )
 
-from erpnext import get_default_company, get_default_cost_center
+from erpnext import get_company_currency, get_default_company, get_default_cost_center
 from erpnext.accounts.doctype.accounting_dimension.accounting_dimension import (
 	get_accounting_dimensions,
 )
 from erpnext.accounts.doctype.subscription_plan.subscription_plan import get_plan_rate
+from erpnext.accounts.party import set_price_list
 from erpnext.stock.doctype.item.item import get_item_defaults
 
 
@@ -477,8 +478,8 @@ class Subscription(Document):
 		"""
 		company = self._resolve_company()
 		invoice = self._init_invoice_doc(company, posting_date, to_date)
-		self._set_invoice_party(invoice)
 		self._set_invoice_currency(invoice)
+		self._set_invoice_party(invoice)
 		self._apply_accounting_dimensions(invoice)
 		self._append_invoice_items(invoice, to_date)
 		self._apply_taxes(invoice)
@@ -523,6 +524,28 @@ class Subscription(Document):
 	def _set_invoice_party(self, invoice: Document) -> None:
 		if self.invoice_document_type == "Sales Invoice":
 			invoice.customer = self.party
+			if not invoice.selling_price_list:
+				return
+
+			price_list_details = frappe._dict()
+			set_price_list(
+				price_list_details,
+				frappe.get_cached_doc("Customer", self.party),
+				"Customer",
+				invoice.selling_price_list,
+				doctype=invoice.doctype,
+			)
+			selected_price_list = price_list_details.selling_price_list
+			# Keep the existing default if switching would require an additional exchange rate.
+			if (
+				selected_price_list
+				and selected_price_list != invoice.selling_price_list
+				and price_list_details.price_list_currency
+				in (invoice.currency, get_company_currency(invoice.company))
+			):
+				invoice.selling_price_list = selected_price_list
+				# The subscription already calculates its rates from the plans.
+				invoice.ignore_pricing_rule = 1
 			return
 
 		invoice.supplier = self.party
