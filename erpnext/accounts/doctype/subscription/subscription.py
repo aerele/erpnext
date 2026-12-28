@@ -27,6 +27,7 @@ from erpnext.accounts.doctype.accounting_dimension.accounting_dimension import (
 	get_accounting_dimensions,
 )
 from erpnext.accounts.doctype.subscription_plan.subscription_plan import get_plan_rate
+from erpnext.accounts.party import set_price_list
 from erpnext.stock.doctype.item.item import get_item_defaults
 
 
@@ -523,6 +524,15 @@ class Subscription(Document):
 	def _set_invoice_party(self, invoice: Document) -> None:
 		if self.invoice_document_type == "Sales Invoice":
 			invoice.customer = self.party
+			price_list_details = frappe._dict()
+			set_price_list(
+				price_list_details,
+				frappe.get_cached_doc("Customer", self.party),
+				"Customer",
+				invoice.selling_price_list,
+				doctype=invoice.doctype,
+			)
+			invoice.selling_price_list = price_list_details.selling_price_list
 			return
 
 		invoice.supplier = self.party
