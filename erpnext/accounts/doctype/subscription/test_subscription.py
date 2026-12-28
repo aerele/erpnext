@@ -936,6 +936,7 @@ class TestSubscription(ERPNextTestSuite):
 		)
 		self.assertEqual(len(subscription.invoices), 1)
 
+	@ERPNextTestSuite.change_settings("Selling Settings", {"selling_price_list": "Standard Selling"})
 	def test_subscription_invoice_uses_customer_price_list(self):
 		price_list = frappe.get_doc(
 			{
@@ -953,15 +954,57 @@ class TestSubscription(ERPNextTestSuite):
 				"price_list_rate": 1000,
 			}
 		).insert()
-		frappe.db.set_single_value("Selling Settings", "selling_price_list", "Standard Selling")
+		frappe.db.set_value("Customer", "_Test Customer", "default_price_list", price_list.name)
+		frappe.get_doc(
+			{
+				"doctype": "Pricing Rule",
+				"title": "_Test Subscription Selling Price List Rule",
+				"company": "_Test Company",
+				"currency": "INR",
+				"selling": 1,
+				"apply_on": "Item Code",
+				"items": [{"item_code": "_Test Non Stock Item"}],
+				"for_price_list": price_list.name,
+				"price_or_product_discount": "Price",
+				"rate_or_discount": "Rate",
+				"rate": 700,
+			}
+		).insert()
+
+		subscription = create_subscription(
+			start_date=nowdate(),
+			generate_invoice_at="Prepaid (bill at period start)",
+		)
+		invoice = frappe.get_doc("Sales Invoice", subscription.invoices[0].name)
+		self.assertEqual(invoice.selling_price_list, price_list.name)
+		self.assertEqual(invoice.items[0].rate, 900)
+
+	@ERPNextTestSuite.change_settings("Selling Settings", {"selling_price_list": "Standard Selling"})
+	def test_subscription_invoice_keeps_default_when_customer_list_needs_currency_conversion(self):
+		price_list = frappe.get_doc(
+			{
+				"doctype": "Price List",
+				"price_list_name": "_Test Subscription USD Price List",
+				"currency": "USD",
+				"selling": 1,
+			}
+		).insert()
+		frappe.get_doc(
+			{
+				"doctype": "Item Price",
+				"price_list": price_list.name,
+				"item_code": "_Test Non Stock Item",
+				"price_list_rate": 100,
+			}
+		).insert()
 		frappe.db.set_value("Customer", "_Test Customer", "default_price_list", price_list.name)
 
 		subscription = create_subscription(
 			start_date=nowdate(),
 			generate_invoice_at="Prepaid (bill at period start)",
 		)
-		invoice = frappe.get_doc("Sales Invoice", subscription.invoices[0])
-		self.assertEqual(invoice.selling_price_list, price_list.name)
+		invoice = frappe.get_doc("Sales Invoice", subscription.invoices[0].name)
+		self.assertEqual(invoice.selling_price_list, "Standard Selling")
 		self.assertEqual(invoice.items[0].rate, 900)
 
 	def test_current_invoice_dates_reflect_latest_invoice(self):
