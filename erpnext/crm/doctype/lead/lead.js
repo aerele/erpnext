@@ -24,25 +24,7 @@ erpnext.LeadController = class LeadController extends frappe.ui.form.Controller 
 	}
 
 	refresh() {
-		var me = this;
-		let doc = this.frm.doc;
 		erpnext.toggle_naming_series(this.frm);
-
-		if (!this.frm.is_new() && doc.__onload && !doc.__onload.is_customer) {
-			this.frm.add_custom_button(__("Customer"), this.make_customer.bind(this), __("Create"));
-			this.frm.add_custom_button(__("Opportunity"), this.make_opportunity.bind(this), __("Create"));
-			this.frm.add_custom_button(__("Quotation"), this.make_quotation.bind(this), __("Create"));
-			if (!doc.__onload.linked_prospects.length) {
-				this.frm.add_custom_button(__("Prospect"), this.make_prospect.bind(this), __("Create"));
-				this.frm.add_custom_button(
-					__("Add to Prospect"),
-					() => {
-						this.add_lead_to_prospect(this.frm);
-					},
-					__("Action")
-				);
-			}
-		}
 
 		if (!this.frm.is_new()) {
 			frappe.contacts.render_address_and_contact(this.frm);
@@ -52,6 +34,24 @@ erpnext.LeadController = class LeadController extends frappe.ui.form.Controller 
 
 		this.show_notes();
 		this.show_activities();
+	}
+	add_lead_buttons() {
+		const { frm } = this;
+		const { doc } = frm;
+
+		if (!frm.is_new() && doc.__onload && !doc.__onload.is_customer) {
+			frm.add_custom_button(__("Customer"), this.make_customer.bind(this), __("Create"));
+			frm.add_custom_button(__("Opportunity"), this.make_opportunity.bind(this), __("Create"));
+			frm.add_custom_button(__("Quotation"), this.make_quotation.bind(this), __("Create"));
+			if (!doc.__onload.linked_prospects.length) {
+				frm.add_custom_button(__("Prospect"), this.make_prospect.bind(this), __("Create"));
+				frm.add_custom_button(
+					__("Add to Prospect"),
+					() => this.add_lead_to_prospect(frm),
+					__("Action")
+				);
+			}
+		}
 	}
 
 	add_lead_to_prospect(frm) {
@@ -241,3 +241,10 @@ erpnext.LeadController = class LeadController extends frappe.ui.form.Controller 
 };
 
 frappe.ui.form.set_controller("Lead", erpnext.LeadController);
+
+frappe.ui.form.on("Lead", {
+	refresh(frm) {
+		// Add the standard buttons before custom refresh handlers run.
+		frm.cscript.add_lead_buttons?.();
+	},
+});
